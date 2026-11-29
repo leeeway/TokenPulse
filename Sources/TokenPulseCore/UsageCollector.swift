@@ -12,6 +12,11 @@ public final class UsageCollector: @unchecked Sendable {
     private var ollamaFailures = 0
     private var ollamaInFlight = false
     public var logWatchDirectories: [URL] { adapters.compactMap(\.watchDirectory) + [customEventsURL.deletingLastPathComponent()] }
+    package var codexLogChangeProbe: (@Sendable () -> Bool)? {
+        let nativeLogs = adapters.compactMap { $0 as? CodexAdapter }
+        guard !nativeLogs.isEmpty else { return nil }
+        return { nativeLogs.contains { $0.hasPendingLogChanges() } }
+    }
     private var cachedRateLimits: [AIProvider: RateLimitSnapshot] = [:]
     private var cachedLedgerInput = CodexLedgerInput.empty()
     private var cachedLocalModels: [LocalRunningModel] = []

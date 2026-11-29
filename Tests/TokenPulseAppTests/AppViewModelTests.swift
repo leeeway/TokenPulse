@@ -6,11 +6,12 @@ import TokenPulseCore
 private enum WaitFailure: Error { case timedOut }
 
 @MainActor
-private func eventually(_ condition: () -> Bool) async throws {
-    for _ in 0..<1500 {
+private func eventually(timeout: Duration = .seconds(3), _ condition: () -> Bool) async throws {
+    let deadline = ContinuousClock.now + timeout
+    repeat {
         if condition() { return }
         try await Task.sleep(for: .milliseconds(2))
-    }
+    } while ContinuousClock.now < deadline
     throw WaitFailure.timedOut
 }
 
@@ -105,6 +106,53 @@ struct AppViewModelTests {
             _ = resume.wait(timeout: .now() + 5)
             return AdapterScanResult(provider: provider, events: [])
         }
+    }
+
+    private struct ProbeOnlyCollector: DashboardCollecting {
+        let usage: UsageCollector
+        var lastScanAt: Date? { usage.lastScanAt }
+        var sourceWarnings: [String] { [] }
+        var ollamaStatus: String { "" }
+        var codexLogChangeProbe: (@Sendable () -> Bool)? { usage.codexLogChangeProbe }
+        func refreshLogCache(now: Date) { usage.refreshLogCache(now: now) }
+        func snapshotFromCache(window: TimeWindow, now: Date) -> DashboardSnapshot {
+            usage.snapshotFromCache(window: window, now: now)
+        }
+        func refreshOllamaModels() async -> [LocalRunningModel] { [] }
+        func ledgerInputForApp() -> CodexLedgerInput? { usage.ledgerInputFromCache() }
+    }
+
+    @Test @MainActor
+    func menuBarQuotaFollowsAnOpenWriterWithoutFileEvents() async throws {
+        let suite = "TokenPulse.Tests." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let logs = root.appendingPathComponent("codex")
+        try FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = logs.appendingPathComponent("active.jsonl")
+        let now = Date(timeIntervalSince1970: 1792540800)
+        let reset = Int(now.addingTimeInterval(3600).timeIntervalSince1970)
+        let format = ISO8601DateFormatter()
+        func quota(used: Int, secondsAgo: TimeInterval) -> Data {
+            let stamp = format.string(from: now.addingTimeInterval(-secondsAgo))
+            let row = #"{"timestamp":"\#(stamp)","payload":{"type":"token_count","rate_limits":{"primary":{"window_minutes":300,"resets_at":\#(reset),"used_percent":\#(used)}}}}"#
+            return Data((row + "\n").utf8)
+        }
+        try quota(used: 20, secondsAgo: 3).write(to: file)
+        let writer = try FileHandle(forWritingTo: file)
+        defer { try? writer.close() }
+        try writer.seekToEnd()
+        let usage = UsageCollector(adapters: [CodexAdapter(baseDirectory: logs)], customEventsURL: root.appendingPathComponent("custom.jsonl"))
+        let model = AppViewModel(collector: ProbeOnlyCollector(usage: usage), defaults: defaults,
+                                 clock: { now }, eventMinimumInterval: 0, ledgerDirectory: root.appendingPathComponent("ledger"))
+        try await eventually { model.menuBarText == "80%" && !model.isRefreshing }
+        try writer.write(contentsOf: quota(used: 55, secondsAgo: 2))
+        try await eventually(timeout: .seconds(7)) { model.menuBarText == "45%" && !model.isRefreshing }
+        try writer.write(contentsOf: quota(used: 84, secondsAgo: 1))
+        try await eventually(timeout: .seconds(7)) { model.menuBarText == "16%" }
+        #expect(model.lowestQuota?.isLow == true)
     }
 
     @Test @MainActor

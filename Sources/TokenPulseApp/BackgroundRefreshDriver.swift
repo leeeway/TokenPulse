@@ -1,14 +1,14 @@
 import AppKit
 import Foundation
 
-/// All timers and callbacks run on the main queue. Owning this object controls
-/// their lifetime; no repeating timer retains the view model.
+/// Display and reset timers run on the main queue. File observation runs off it.
 final class BackgroundRefreshDriver: @unchecked Sendable {
     enum Trigger: Sendable {
         case logs, fallback, wake
         case quotaReset(Date)
     }
     private var fallbackTimer: Timer?
+    private var codexProbeTimer: DispatchSourceTimer?
     private var displayTimer: Timer?
     private var resetTimer: Timer?
     private var scheduledReset: Date?
@@ -19,11 +19,24 @@ final class BackgroundRefreshDriver: @unchecked Sendable {
     private let render: @Sendable () -> Void
 
     @MainActor
-    init(directories: [URL], refresh: @escaping @Sendable (Trigger) -> Void, render: @escaping @Sendable () -> Void) {
+    init(directories: [URL], codexLogChangeProbe: (@Sendable () -> Bool)? = nil,
+         refresh: @escaping @Sendable (Trigger) -> Void, render: @escaping @Sendable () -> Void) {
         self.refresh = refresh
         self.render = render
         center = NSWorkspace.shared.notificationCenter
         monitor = LogChangeMonitor(directories: directories) { refresh(.logs) }
+        if let codexLogChangeProbe {
+            // FSEvents can defer writes on a long-lived handle. Check a bounded
+            // set of file stamps and reuse the event refresh throttle on changes.
+            let timer = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
+            timer.schedule(deadline: .now() + .seconds(2), repeating: .seconds(2), leeway: .milliseconds(250))
+            let checkFiles: @Sendable () -> Void = {
+                if codexLogChangeProbe() { refresh(.logs) }
+            }
+            timer.setEventHandler(handler: checkFiles)
+            codexProbeTimer = timer
+            timer.activate()
+        }
         fallbackTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
             self?.monitor?.restartIfNeeded()
             refresh(.fallback)
@@ -68,6 +81,7 @@ final class BackgroundRefreshDriver: @unchecked Sendable {
 
     deinit {
         fallbackTimer?.invalidate()
+        codexProbeTimer?.cancel()
         displayTimer?.invalidate()
         resetTimer?.invalidate()
         if let wakeObserver { center.removeObserver(wakeObserver) }

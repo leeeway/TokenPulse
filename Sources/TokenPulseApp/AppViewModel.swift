@@ -33,12 +33,14 @@ protocol DashboardCollecting: Sendable {
     var sourceWarnings: [String] { get }
     var ollamaStatus: String { get }
     var logWatchDirectories: [URL] { get }
+    var codexLogChangeProbe: (@Sendable () -> Bool)? { get }
     func refreshOllamaModelsIfDue(now: Date, force: Bool) async -> [LocalRunningModel]
     func ledgerInputForApp() -> CodexLedgerInput?
 }
 
 extension DashboardCollecting {
     var logWatchDirectories: [URL] { [] }
+    var codexLogChangeProbe: (@Sendable () -> Bool)? { nil }
     func refreshOllamaModelsIfDue(now: Date, force: Bool) async -> [LocalRunningModel] { await refreshOllamaModels() }
     func ledgerInputForApp() -> CodexLedgerInput? { nil }
     func refreshLogCache(now: Date, onCodex: (@Sendable (CodexLedgerInput) -> Void)?) {
@@ -125,7 +127,8 @@ public final class AppViewModel: ObservableObject {
         displayMode = defaults.string(forKey: "displayMode").flatMap(MenuBarDisplayMode.init(rawValue:)) ?? .quotaOnly
         snapshot = UsageCollector.buildSnapshot(allEvents: [], rateLimits: [:], runningLocalModels: [], window: window, now: clock())
         if startsAutomatically {
-            driver = BackgroundRefreshDriver(directories: collector.logWatchDirectories, refresh: { [weak self] trigger in
+            driver = BackgroundRefreshDriver(directories: collector.logWatchDirectories,
+                                             codexLogChangeProbe: collector.codexLogChangeProbe, refresh: { [weak self] trigger in
                 Task { @MainActor [weak self] in
                     switch trigger {
                     case .logs: self?.logsDidChange()

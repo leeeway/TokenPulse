@@ -15,6 +15,42 @@ private func append(_ data: Data, to url: URL) throws {
 
 @Suite("Incremental native and custom logs")
 struct IncrementalJSONLTests {
+    @Test func metadataProbeChecksTheRecentScannedFilesWithoutReadingTheirContents() throws {
+        let directory = try TailDirectory(); defer { directory.remove() }
+        let earlier = directory.url.appendingPathComponent("earlier.jsonl")
+        let latest = directory.url.appendingPathComponent("latest.jsonl")
+        let manager = FileManager.default
+        try Data("one\n".utf8).write(to: earlier)
+        try Data("two\n".utf8).write(to: latest)
+        let modified = Date()
+        try manager.setAttributes([.modificationDate: modified.addingTimeInterval(-60)], ofItemAtPath: earlier.path)
+        try manager.setAttributes([.modificationDate: modified], ofItemAtPath: latest.path)
+        let cache = IncrementalJSONL<Int>()
+        let paths: Set<String> = [earlier.path, latest.path]
+        func read(_ file: URL) { _ = cache.read(at: file, initial: 0) { count, _, _, _ in count += 1 } }
+        read(earlier)
+        read(latest)
+        cache.retainOnly(paths, probingRecentFiles: 1)
+        let scanned = cache.bytesRead
+        #expect(!cache.hasProbedChanges())
+        try append(Data("older change\n".utf8), to: earlier)
+        #expect(!cache.hasProbedChanges())
+
+        let writer = try FileHandle(forWritingTo: latest)
+        defer { try? writer.close() }
+        try writer.seekToEnd()
+        try writer.write(contentsOf: Data("first append\n".utf8))
+        #expect(cache.hasProbedChanges())
+        #expect(cache.bytesRead == scanned)
+        read(latest)
+        cache.retainOnly(paths, probingRecentFiles: 1)
+        #expect(!cache.hasProbedChanges())
+        try writer.write(contentsOf: Data("next append\n".utf8))
+        #expect(cache.hasProbedChanges())
+        cache.retainOnly([])
+        #expect(!cache.hasProbedChanges())
+    }
+
     @Test func onlyParsesAppendedLinesAndPreviewsTheTailWithoutDoubleCounting() throws {
         let directory = try TailDirectory(); defer { directory.remove() }
         let file = directory.url.appendingPathComponent("尾部.jsonl")

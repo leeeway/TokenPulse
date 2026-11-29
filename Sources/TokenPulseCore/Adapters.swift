@@ -174,11 +174,13 @@ public struct CodexParsedLog: Sendable {
 // MARK: - 2. OpenAI Codex Adapter (~/.codex/sessions/**/*.jsonl)
 
 public final class CodexAdapter: ProviderAdapter, @unchecked Sendable {
+    private static let changeProbeFileLimit = 24
     public let provider: AIProvider = .codex
     private let baseDirectory: URL
     public var accessWarning: String? { SourceAccess.warning(provider: provider, at: baseDirectory) }
     public var watchDirectory: URL? { baseDirectory }
     private let cache = IncrementalJSONL<ParserState>()
+    func hasPendingLogChanges() -> Bool { cache.hasProbedChanges() }
 
     public init(baseDirectory: URL? = nil) {
         if let baseDirectory {
@@ -196,7 +198,6 @@ public final class CodexAdapter: ProviderAdapter, @unchecked Sendable {
             return AdapterScanResult(provider: provider, events: [], ledgerInput: CodexLedgerInput(warnings: [message]), contentRevision: cache.revision)
         }
         guard fm.fileExists(atPath: baseDirectory.path), fm.isReadableFile(atPath: baseDirectory.path) else {
-            cache.retainOnly([])
             return unavailable("Codex 原生日志目录不存在或不可读取。")
         }
         var allEvents: [TokenUsageEvent] = []
@@ -228,7 +229,7 @@ public final class CodexAdapter: ProviderAdapter, @unchecked Sendable {
             allObservations.append(contentsOf: parsed.observations)
             if let limit = parsed.rateLimit, latestRateLimit == nil || limit.updatedAt > latestRateLimit!.updatedAt { latestRateLimit = limit }
         }
-        cache.retainOnly(visited)
+        cache.retainOnly(visited, probingRecentFiles: Self.changeProbeFileLimit)
         if errors { warnings.append("部分 Codex 原生日志无法读取，本轮账本统计暂停更新，避免将缺失记录当作零用量。") }
         if visited.isEmpty { warnings.append("没有发现 Codex 原生日志文件。") }
         return AdapterScanResult(provider: provider, events: allEvents, rateLimit: latestRateLimit,

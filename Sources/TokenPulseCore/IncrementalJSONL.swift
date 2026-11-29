@@ -37,17 +37,29 @@ final class IncrementalJSONL<State: Sendable>: @unchecked Sendable {
     }
     private let lock = NSLock()
     private var entries: [String: Entry] = [:]
+    private var probedFiles: [(url: URL, stamp: Stamp)] = []
     private var generation: UInt64 = 0
     private(set) var maximumReadSize = 0
     private(set) var bytesRead: UInt64 = 0 // Internal diagnostics; never contains log content.
     var revision: UInt64 { lock.withLock { generation } }
 
-    func retainOnly(_ paths: Set<String>) {
+    func retainOnly(_ paths: Set<String>, probingRecentFiles limit: Int = 0) {
         lock.withLock {
             let removed = entries.keys.filter { !paths.contains($0) }
             if !removed.isEmpty { generation &+= 1 }
             for path in removed { entries.removeValue(forKey: path) }
+            probedFiles = limit > 0 ? entries.sorted { $0.value.stamp.modified > $1.value.stamp.modified }
+                .prefix(limit).map { (URL(fileURLWithPath: $0.key), $0.value.stamp) } : []
         }
+    }
+
+    /// Compare against the bytes actually consumed, including when the writer
+    /// appended again before that read finished. Never wait on an active parser.
+    func hasProbedChanges() -> Bool {
+        guard lock.try() else { return false }
+        let files = probedFiles
+        lock.unlock()
+        return files.contains { (try? Stamp($0.url)) != $0.stamp }
     }
 
     func read(at url: URL, initial: State,
