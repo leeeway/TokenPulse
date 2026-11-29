@@ -15,6 +15,27 @@ private func append(_ data: Data, to url: URL) throws {
 
 @Suite("Incremental native and custom logs")
 struct IncrementalJSONLTests {
+    @Test func byteFilterKeepsLineNumbersAndFindsMarkersAcrossChunkAndAppendBoundaries() throws {
+        let directory = try TailDirectory(); defer { directory.remove() }
+        let file = directory.url.appendingPathComponent("chunked.jsonl")
+        let leading = "\nignored\n"
+        let padding = String(repeating: "x", count: 256 * 1024 - leading.utf8.count - 5)
+        let initial = leading + padding + "\"token_count\"\r\n\n\"thread_settings_applied\"\n\"tok"
+        try Data(initial.utf8).write(to: file)
+        let cache = IncrementalJSONL<[Int]>()
+        func read() -> [Int] {
+            cache.read(at: file, initial: [], matchingAny: [#""token_count""#, #""thread_settings_applied""#]) {
+                lines, _, index, _ in lines.append(index)
+            }.state
+        }
+        #expect(read() == [3, 5])
+        try append(Data("en_count\"".utf8), to: file)
+        #expect(read() == [3, 5, 6])
+        try append(Data("\nignored\n\"token_count\"\n".utf8), to: file)
+        #expect(read() == [3, 5, 6, 8])
+        #expect(read() == [3, 5, 6, 8])
+    }
+
     @Test func metadataProbeChecksTheRecentScannedFilesWithoutReadingTheirContents() throws {
         let directory = try TailDirectory(); defer { directory.remove() }
         let earlier = directory.url.appendingPathComponent("earlier.jsonl")

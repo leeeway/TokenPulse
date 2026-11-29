@@ -2,6 +2,34 @@ import Foundation
 import CryptoKit
 import Darwin
 
+/// Shared by the adapters during the menu bar app's initial history read.
+final class StartupLogScanPacer: @unchecked Sendable {
+    @TaskLocal static var current: StartupLogScanPacer?
+    private let lock = NSLock()
+    private var workStartedAt = DispatchTime.now().uptimeNanoseconds
+
+    func checkpoint() {
+        lock.withLock {
+            guard DispatchTime.now().uptimeNanoseconds - workStartedAt >= 80_000_000 else { return }
+            // Allow the CPU to rest between batches on the background worker.
+            Thread.sleep(forTimeInterval: 0.015)
+            workStartedAt = DispatchTime.now().uptimeNanoseconds
+        }
+    }
+}
+
+enum JSONLLineFilter {
+    static func matches(_ data: Data, any markers: [StaticString]) -> Bool {
+        data.withUnsafeBytes { matches($0.baseAddress, count: $0.count, any: markers) }
+    }
+
+    static func matches(_ start: UnsafeRawPointer?, count: Int, any markers: [StaticString]) -> Bool {
+        if markers.isEmpty { return true }
+        guard let start, count > 0 else { return false }
+        return markers.contains { memmem(start, count, $0.utf8Start, $0.utf8CodeUnitCount) != nil }
+    }
+}
+
 /// One cache per source. Commits complete lines and previews an unfinished final
 /// line on a copy, so a valid JSON object without LF is visible without duplication.
 final class IncrementalJSONL<State: Sendable>: @unchecked Sendable {
@@ -62,7 +90,7 @@ final class IncrementalJSONL<State: Sendable>: @unchecked Sendable {
         return files.contains { (try? Stamp($0.url)) != $0.stamp }
     }
 
-    func read(at url: URL, initial: State,
+    func read(at url: URL, initial: State, matchingAny markers: [StaticString] = [],
               consume: (inout State, Data, Int, Date) -> Void) -> Result {
         lock.withLock {
             let key = url.path
@@ -112,6 +140,7 @@ final class IncrementalJSONL<State: Sendable>: @unchecked Sendable {
                 let suffix = try read(suffixOffset, boundarySize)
                 guard prefix.count == boundarySize, suffix.count == boundarySize else { throw CocoaError(.fileReadUnknown) }
                 var position = offset
+                let startupPacer = StartupLogScanPacer.current
                 // Bound temporary allocations during the initial scan too. Reading a
                 // whole large file through FileHandle leaves a large reusable malloc
                 // buffer in a long-lived menu bar process even after it is freed.
@@ -121,26 +150,42 @@ final class IncrementalJSONL<State: Sendable>: @unchecked Sendable {
                         let chunk = try read(position, count)
                         guard chunk.count == count else { throw CocoaError(.fileReadUnknown) }
                         digest.update(data: chunk)
-                        pending.append(chunk)
-                        if let newline = chunk.lastIndex(of: 0x0A) {
-                            let trailingBytes = chunk.distance(from: chunk.index(after: newline), to: chunk.endIndex)
-                            let completeEnd = pending.index(pending.endIndex, offsetBy: -trailingBytes)
-                            let complete = pending[..<completeEnd]
-                            for line in complete.split(separator: 0x0A, omittingEmptySubsequences: false).dropLast() {
+                        chunk.withUnsafeBytes { (buffer: UnsafeRawBufferPointer) in
+                            guard let base = buffer.baseAddress else { return }
+                            var start = base
+                            let end = base + buffer.count
+                            while start < end, let newline = memchr(start, 0x0A, end - start) {
+                                let count = UnsafeRawPointer(newline) - start
                                 lines += 1
-                                consume(&state, Data(line), lines, stamp.modified)
+                                if pending.isEmpty {
+                                    if JSONLLineFilter.matches(start, count: count, any: markers) {
+                                        consume(&state, Data(bytes: start, count: count), lines, stamp.modified)
+                                    }
+                                } else {
+                                    pending.append(start.assumingMemoryBound(to: UInt8.self), count: count)
+                                    if JSONLLineFilter.matches(pending, any: markers) {
+                                        consume(&state, pending, lines, stamp.modified)
+                                    }
+                                    pending = Data()
+                                }
+                                start = UnsafeRawPointer(newline) + 1
                             }
-                            // subdata makes an independent tail rather than a slice
-                            // retaining the allocation for the already-consumed chunk.
-                            pending = pending.subdata(in: completeEnd..<pending.endIndex)
+                            // A long line may span several chunks. Only visit each
+                            // chunk's new bytes while looking for its terminator.
+                            if start < end {
+                                pending.append(start.assumingMemoryBound(to: UInt8.self), count: end - start)
+                            }
                         }
                     }
                     position += UInt64(count)
+                    startupPacer?.checkpoint()
                 }
                 let tail = pending
                 var preview = state
                 autoreleasepool {
-                    if !tail.isEmpty { consume(&preview, tail, lines + 1, stamp.modified) }
+                    if !tail.isEmpty && JSONLLineFilter.matches(tail, any: markers) {
+                        consume(&preview, tail, lines + 1, stamp.modified)
+                    }
                 }
                 let finalStamp = try Stamp(url)
                 if finalStamp != stamp {

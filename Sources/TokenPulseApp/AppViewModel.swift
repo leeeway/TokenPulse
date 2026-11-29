@@ -27,6 +27,7 @@ public enum MenuBarDisplayMode: String, CaseIterable, Identifiable {
 protocol DashboardCollecting: Sendable {
     func refreshLogCache(now: Date)
     func refreshLogCache(now: Date, onCodex: (@Sendable (CodexLedgerInput) -> Void)?)
+    func refreshStartupLogCache(now: Date, onCodex: (@Sendable (CodexLedgerInput) -> Void)?)
     func snapshotFromCache(window: TimeWindow, now: Date) -> DashboardSnapshot
     func refreshOllamaModels() async -> [LocalRunningModel]
     var lastScanAt: Date? { get }
@@ -46,6 +47,9 @@ extension DashboardCollecting {
     func refreshLogCache(now: Date, onCodex: (@Sendable (CodexLedgerInput) -> Void)?) {
         refreshLogCache(now: now)
         if let input = ledgerInputForApp() { onCodex?(input) }
+    }
+    func refreshStartupLogCache(now: Date, onCodex: (@Sendable (CodexLedgerInput) -> Void)?) {
+        refreshLogCache(now: now, onCodex: onCodex)
     }
 }
 
@@ -304,13 +308,19 @@ public final class AppViewModel: ObservableObject {
         eventTask = nil
         isRefreshing = true
         let collector = collector
+        let isStartup = lastRefreshStartedAt == .distantPast
         lastRefreshStartedAt = now
         refreshTask = Task { [weak self] in
             async let models = collector.refreshOllamaModelsIfDue(now: now, force: forceOllama)
             let (earlyQuotas, publishQuota) = AsyncStream<CodexLedgerInput>.makeStream(bufferingPolicy: .bufferingNewest(1))
             let scan = Task.detached(priority: .utility) {
                 defer { publishQuota.finish() }
-                collector.refreshLogCache(now: now, onCodex: { publishQuota.yield($0) })
+                let publish: @Sendable (CodexLedgerInput) -> Void = { publishQuota.yield($0) }
+                if isStartup {
+                    collector.refreshStartupLogCache(now: now, onCodex: publish)
+                } else {
+                    collector.refreshLogCache(now: now, onCodex: publish)
+                }
                 return collector.ledgerInputForApp()
             }
             for await input in earlyQuotas {

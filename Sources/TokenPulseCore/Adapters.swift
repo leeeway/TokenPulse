@@ -73,6 +73,7 @@ public enum LogDateParser {
 // MARK: - 1. Claude Code Adapter (~/.claude/projects/**/*.jsonl)
 
 public final class ClaudeCodeAdapter: ProviderAdapter, @unchecked Sendable {
+    private static let lineMarkers: [StaticString] = [#""usage""#]
     public let provider: AIProvider = .claudeCode
     private let baseDirectory: URL
     public var accessWarning: String? { SourceAccess.warning(provider: provider, at: baseDirectory) }
@@ -112,7 +113,7 @@ public final class ClaudeCodeAdapter: ProviderAdapter, @unchecked Sendable {
 
             visited.insert(fileURL.path)
             let session = fileURL.deletingPathExtension().lastPathComponent
-            let result = cache.read(at: fileURL, initial: []) { events, data, line, date in
+            let result = cache.read(at: fileURL, initial: [], matchingAny: Self.lineMarkers) { events, data, line, date in
                 if let event = Self.parseLine(data, lineIndex: line, sessionId: session, fallbackDate: date) { events.append(event) }
             }
             allEvents.append(contentsOf: result.state)
@@ -123,8 +124,7 @@ public final class ClaudeCodeAdapter: ProviderAdapter, @unchecked Sendable {
     }
 
     private static func parseLine(_ data: Data, lineIndex: Int, sessionId: String, fallbackDate: Date) -> TokenUsageEvent? {
-        guard data.range(of: Data("\"usage\"".utf8)) != nil,
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let message = json["message"] as? [String: Any],
               let usage = message["usage"] as? [String: Any] else {
             return nil
@@ -159,7 +159,8 @@ public final class ClaudeCodeAdapter: ProviderAdapter, @unchecked Sendable {
         guard let content = try? Data(contentsOf: url) else { return [] }
         let sessionId = url.deletingPathExtension().lastPathComponent
         return content.split(separator: 0x0A, omittingEmptySubsequences: false).enumerated().compactMap { index, line in
-            parseLine(Data(line), lineIndex: index + 1, sessionId: sessionId, fallbackDate: fallbackDate)
+            guard JSONLLineFilter.matches(line, any: lineMarkers) else { return nil }
+            return parseLine(Data(line), lineIndex: index + 1, sessionId: sessionId, fallbackDate: fallbackDate)
         }
     }
 }
@@ -175,6 +176,7 @@ public struct CodexParsedLog: Sendable {
 
 public final class CodexAdapter: ProviderAdapter, @unchecked Sendable {
     private static let changeProbeFileLimit = 24
+    private static let lineMarkers: [StaticString] = [#""token_count""#, #""thread_settings_applied""#]
     public let provider: AIProvider = .codex
     private let baseDirectory: URL
     public var accessWarning: String? { SourceAccess.warning(provider: provider, at: baseDirectory) }
@@ -219,7 +221,7 @@ public final class CodexAdapter: ProviderAdapter, @unchecked Sendable {
             let key = fileURL.path
             visited.insert(key)
             let session = fileURL.deletingPathExtension().lastPathComponent
-            let result = cache.read(at: fileURL, initial: ParserState()) { state, data, line, date in
+            let result = cache.read(at: fileURL, initial: ParserState(), matchingAny: Self.lineMarkers) { state, data, line, date in
                 state.consume(data, lineIndex: line, sessionId: session, fallbackDate: date)
             }
             let parsed = result.state.parsed
@@ -247,8 +249,6 @@ public final class CodexAdapter: ProviderAdapter, @unchecked Sendable {
     }
 
     private struct ParserState: Sendable {
-        static let usageMarker = Data("\"token_count\"".utf8)
-        static let settingsMarker = Data("\"thread_settings_applied\"".utf8)
         var currentModel = "gpt-5-codex"
         var prevTotalInput = 0
         var prevTotalCacheWrite = 0
@@ -260,8 +260,7 @@ public final class CodexAdapter: ProviderAdapter, @unchecked Sendable {
         var observations: [QuotaObservation] = []
 
         mutating func consume(_ data: Data, lineIndex: Int, sessionId: String, fallbackDate: Date) {
-            guard data.range(of: Self.usageMarker) != nil || data.range(of: Self.settingsMarker) != nil,
-                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let payload = json["payload"] as? [String: Any],
                   let payloadType = payload["type"] as? String else {
                 return
@@ -380,6 +379,7 @@ public final class CodexAdapter: ProviderAdapter, @unchecked Sendable {
         var state = ParserState()
         let session = url.deletingPathExtension().lastPathComponent
         for (index, line) in content.split(separator: 0x0A, omittingEmptySubsequences: false).enumerated() {
+            guard JSONLLineFilter.matches(line, any: lineMarkers) else { continue }
             state.consume(Data(line), lineIndex: index + 1, sessionId: session, fallbackDate: fallbackDate)
         }
         return state.parsed
@@ -405,6 +405,7 @@ public final class CodexAdapter: ProviderAdapter, @unchecked Sendable {
 // MARK: - 3. Google Antigravity Adapter (~/.gemini/antigravity/brain/**/.system_generated/logs/transcript.jsonl)
 
 public final class AntigravityAdapter: ProviderAdapter, @unchecked Sendable {
+    private static let lineMarkers: [StaticString] = [#""input_tokens""#, #""output_tokens""#]
     public let provider: AIProvider = .antigravity
     private let baseDirectory: URL
     public var accessWarning: String? { SourceAccess.warning(provider: provider, at: baseDirectory) }
@@ -446,7 +447,7 @@ public final class AntigravityAdapter: ProviderAdapter, @unchecked Sendable {
 
             visited.insert(transcriptURL.path)
             let session = dir.lastPathComponent
-            let result = cache.read(at: transcriptURL, initial: []) { events, data, line, date in
+            let result = cache.read(at: transcriptURL, initial: [], matchingAny: Self.lineMarkers) { events, data, line, date in
                 if let event = Self.parseLine(data, lineIndex: line, sessionId: session, fallbackDate: date) { events.append(event) }
             }
             allEvents.append(contentsOf: result.state)
@@ -457,8 +458,7 @@ public final class AntigravityAdapter: ProviderAdapter, @unchecked Sendable {
     }
 
     private static func parseLine(_ data: Data, lineIndex: Int, sessionId: String, fallbackDate: Date) -> TokenUsageEvent? {
-        guard data.range(of: Data("\"input_tokens\"".utf8)) != nil || data.range(of: Data("\"output_tokens\"".utf8)) != nil,
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return nil
         }
 
@@ -487,7 +487,8 @@ public final class AntigravityAdapter: ProviderAdapter, @unchecked Sendable {
     public static func parseTranscriptFile(at url: URL, sessionId: String, fallbackDate: Date = Date()) -> [TokenUsageEvent] {
         guard let content = try? Data(contentsOf: url) else { return [] }
         return content.split(separator: 0x0A, omittingEmptySubsequences: false).enumerated().compactMap { index, line in
-            parseLine(Data(line), lineIndex: index + 1, sessionId: sessionId, fallbackDate: fallbackDate)
+            guard JSONLLineFilter.matches(line, any: lineMarkers) else { return nil }
+            return parseLine(Data(line), lineIndex: index + 1, sessionId: sessionId, fallbackDate: fallbackDate)
         }
     }
 }

@@ -48,11 +48,13 @@ private final class ControlledCollector: DashboardCollecting, @unchecked Sendabl
     let modelGate: ModelGate?
     let sourceWarnings: [String]
     private var scans = 0
+    private var startupScans = 0
     private var input: CodexLedgerInput?
     func setLedgerInput(_ readings: CodexLedgerInput) { lock.withLock { input = readings } }
     func ledgerInputForApp() -> CodexLedgerInput? { lock.withLock { input } }
     private var pollForces: [Bool] = []
     var scanCount: Int { lock.withLock { scans } }
+    var startupScanCount: Int { lock.withLock { startupScans } }
     var requestedPollForces: [Bool] { lock.withLock { pollForces } }
     private var scanned = false
     private var renders = 0
@@ -73,6 +75,10 @@ private final class ControlledCollector: DashboardCollecting, @unchecked Sendabl
         lock.withLock { scans += 1 }
         _ = scanGate?.wait(timeout: .now() + 5)
         lock.withLock { scanned = true }
+    }
+    func refreshStartupLogCache(now: Date, onCodex: (@Sendable (CodexLedgerInput) -> Void)?) {
+        lock.withLock { startupScans += 1 }
+        refreshLogCache(now: now, onCodex: onCodex)
     }
     func snapshotFromCache(window: TimeWindow, now: Date) -> DashboardSnapshot {
         lock.withLock { renders += 1 }
@@ -279,6 +285,7 @@ struct AppViewModelTests {
         gate.signal()
         try await eventually { !model.isRefreshing }
         #expect(collector.scanCount == 2)
+        #expect(collector.startupScanCount == 1)
         #expect(collector.requestedPollForces == [false, true])
         model.dashboardVisibilityChanged(false)
         #expect(collector.scanCount == 2)
@@ -286,6 +293,7 @@ struct AppViewModelTests {
         try await eventually { collector.scanCount == 3 }
         gate.signal()
         try await eventually { !model.isRefreshing }
+        #expect(collector.startupScanCount == 1)
         #expect(collector.requestedPollForces.last == true)
     }
 

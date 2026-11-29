@@ -99,6 +99,12 @@ public final class UsageCollector: @unchecked Sendable {
         refreshLogCache(now: now, onCodex: nil)
     }
 
+    package func refreshStartupLogCache(now: Date, onCodex: (@Sendable (CodexLedgerInput) -> Void)?) {
+        StartupLogScanPacer.$current.withValue(StartupLogScanPacer()) {
+            refreshLogCache(now: now, onCodex: onCodex)
+        }
+    }
+
     /// Reports the native Codex result before scanning the other providers.
     public func refreshLogCache(now: Date, onCodex: (@Sendable (CodexLedgerInput) -> Void)?) {
         var events: [TokenUsageEvent] = []
