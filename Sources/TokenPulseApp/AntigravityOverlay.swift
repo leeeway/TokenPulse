@@ -242,11 +242,17 @@ struct AntigravityOverlayView: View {
                 Button("收起", action: toggleDetails)
                     .buttonStyle(.borderless)
             }
-            if let display = state.display, display.snapshot.rows.count > 4 {
-                ScrollView { AntigravityQuotaDetails(display: display) }
-                    .frame(height: 172)
+            if let display = state.display {
+                if display.snapshot.rows.count > 4 {
+                    ScrollView { AntigravityQuotaDetails(display: display) }
+                        .frame(height: 172)
+                } else {
+                    AntigravityQuotaDetails(display: display)
+                }
             } else {
-                AntigravityQuotaDetails(display: state.display)
+                Text("尚未收到 agy CLI 配额快照。请先完成官方 agy CLI 安装与登录，运行一次后自动同步 5h / 周余额与重置时间。")
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Button("关闭输入框展示", action: disable)
                 .buttonStyle(.borderless)

@@ -9,25 +9,36 @@ struct AntigravityOverlayTests {
         let window = CGRect(x: -1200, y: 130, width: 1160, height: 780)
         let composer = CGRect(x: -1020, y: 155, width: 864, height: 112)
         let compact = AntigravityOverlayPlacement.frame(window: window, composer: composer, screen: screen,
-                                                        size: CGSize(width: 240, height: 26), capsuleHeight: 26)
+                                                        size: CGSize(width: 220, height: 26), capsuleHeight: 26)
         let expanded = AntigravityOverlayPlacement.frame(window: window, composer: composer, screen: screen,
                                                          size: CGSize(width: 276, height: 210), capsuleHeight: 26)
-        #expect(compact.minY == composer.minY + 10)
-        #expect(compact.midX == composer.midX)
-        #expect(expanded.minY == compact.minY)
-        #expect(expanded.midX == composer.midX)
+        // Compact pill sits inside the free gap of the bottom toolbar (clear of left model picker and right buttons).
+        #expect(compact.minY == composer.minY + 11)
+        #expect(compact.minX >= composer.minX + 240)
+        #expect(compact.maxX <= composer.maxX - 152)
+        // Expanded card floats cleanly above the composer, right-aligned, never covering input text or model picker.
+        #expect(expanded.minY == composer.maxY + 8)
+        #expect(expanded.maxX == composer.maxX)
+        #expect(!expanded.intersects(composer))
 
-        // Single-line text area returned by AX: sit in the toolbar row just below it.
+        // Narrow composer (< 240 + width + 152): compact pill also floats cleanly above composer instead of overlapping model picker.
+        let narrowComposer = CGRect(x: -900, y: 155, width: 420, height: 100)
+        let aboveNarrow = AntigravityOverlayPlacement.frame(window: window, composer: narrowComposer, screen: screen,
+                                                            size: CGSize(width: 220, height: 26), capsuleHeight: 26)
+        #expect(aboveNarrow.minY == narrowComposer.maxY + 8)
+        #expect(aboveNarrow.maxX == narrowComposer.maxX)
+
+        // Single-line text area returned by AX with wide enough width: sit in the toolbar row just below it.
         let singleLine = CGRect(x: -1020, y: 205, width: 864, height: 34)
         let belowText = AntigravityOverlayPlacement.frame(window: window, composer: singleLine, screen: screen,
-                                                          size: CGSize(width: 240, height: 26), capsuleHeight: 26)
+                                                          size: CGSize(width: 220, height: 26), capsuleHeight: 26)
         #expect(belowText.minY == singleLine.minY - 26 - 10)
-        #expect(belowText.midX == singleLine.midX)
+        #expect(belowText.minX >= singleLine.minX + 240)
 
         let fallback = AntigravityOverlayPlacement.frame(window: window, composer: nil, screen: screen,
-                                                         size: CGSize(width: 240, height: 26), capsuleHeight: 26)
-        #expect(fallback.minY == window.minY + 34)
-        #expect(fallback.midX == window.midX)
+                                                         size: CGSize(width: 220, height: 26), capsuleHeight: 26)
+        #expect(fallback.minY == window.minY + 26)
+        #expect(fallback.maxX == window.maxX - 164)
         #expect(window.contains(fallback))
         #expect(AntigravityWindowLocator.appKitRect(CGRect(x: -100, y: -80, width: 500, height: 250), desktopTop: 900).minY == 730)
     }

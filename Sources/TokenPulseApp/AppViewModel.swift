@@ -238,7 +238,11 @@ public final class AppViewModel: ObservableObject {
     }
 
     var recentTokensPerSecond: Double {
-        Double(snapshot.recentFiveMinTokens) / 300.0
+        let cutoff = snapshot.generatedAt.addingTimeInterval(-300)
+        let activeTokens = snapshot.recentEvents
+            .filter { $0.hasKnownTimestamp && $0.timestamp >= cutoff }
+            .reduce(0) { $0 + $1.inputTokens + $1.outputTokens }
+        return Double(activeTokens) / 300.0
     }
 
     var lowestQuota: QuotaObservation? {

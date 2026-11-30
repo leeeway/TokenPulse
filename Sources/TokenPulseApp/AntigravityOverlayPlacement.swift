@@ -2,24 +2,44 @@ import ApplicationServices
 import Foundation
 
 struct AntigravityOverlayPlacement {
+    /// Reserved horizontal width inside the composer's bottom toolbar:
+    /// left side (`+ Model v`) and right side (`Auto v`, mic, send).
+    private static let toolbarLeftReserved: CGFloat = 240
+    private static let toolbarRightReserved: CGFloat = 152
+
     static func frame(window: CGRect, composer: CGRect?, screen: CGRect, size: CGSize, capsuleHeight: CGFloat) -> CGRect {
         let gap: CGFloat = 8
-        // Center the pill inside the composer's bottom toolbar (between the model selector and action buttons).
-        let centerX = composer?.midX ?? window.midX
-        let x = centerX - size.width / 2
+        let isExpanded = size.height > capsuleHeight + 1
+        let x: CGFloat
         let base: CGFloat
+
         if let composer {
-            if composer.height >= 64 {
-                // Full composer box (text area + bottom toolbar): sit inside the bottom toolbar row.
-                base = composer.minY + 10
+            let leftSafe = composer.minX + toolbarLeftReserved
+            let rightSafe = composer.maxX - toolbarRightReserved
+            let availableToolbarWidth = rightSafe - leftSafe
+
+            if !isExpanded, availableToolbarWidth >= size.width {
+                // Center the compact pill inside the free gap of the composer's bottom toolbar.
+                x = leftSafe + (availableToolbarWidth - size.width) / 2
+                if composer.height >= 64 {
+                    base = composer.minY + 11
+                } else {
+                    base = max(window.minY + 12, composer.minY - capsuleHeight - 10)
+                }
             } else {
-                // Accessibility returned only the single-line text area above the toolbar: place in the toolbar row just below it.
-                base = max(window.minY + 12, composer.minY - capsuleHeight - 10)
+                // Expanded card or narrow composer: float cleanly above the composer, right-aligned,
+                // so we never cover the model selector (`+ Gemini ...`) or the typed prompt.
+                x = composer.maxX - size.width
+                base = composer.maxY + gap
             }
         } else {
-            // Fallback without accessibility permission: hover near the bottom-center composer toolbar of the Antigravity window.
-            base = window.minY + 34
+            // Fallback without Accessibility permission: anchor right-of-center near the bottom
+            // toolbar so we stay clear of both the left sidebar/model picker and the right send buttons.
+            let preferredX = window.maxX - toolbarRightReserved - 12 - size.width
+            x = max(window.minX + toolbarLeftReserved, preferredX)
+            base = isExpanded ? (window.minY + 108) : (window.minY + 26)
         }
+
         let clampedX = min(max(x, screen.minX + gap), max(screen.minX + gap, screen.maxX - gap - size.width))
         let clampedY = min(max(base, screen.minY + gap), max(screen.minY + gap, screen.maxY - gap - size.height))
         let fallbackY = min(clampedY, max(screen.minY + gap, window.maxY - capsuleHeight - gap))
