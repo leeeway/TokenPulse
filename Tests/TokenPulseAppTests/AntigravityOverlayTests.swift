@@ -13,15 +13,15 @@ struct AntigravityOverlayTests {
         let expanded = AntigravityOverlayPlacement.frame(window: window, composer: composer, screen: screen,
                                                          size: CGSize(width: 276, height: 210), capsuleHeight: 26)
         // Compact pill sits inside the free gap of the bottom toolbar (clear of left model picker and right buttons).
-        #expect(compact.minY == composer.minY + 11)
+        #expect(compact.minY == composer.minY + 15)
         #expect(compact.minX >= composer.minX + 240)
-        #expect(compact.maxX <= composer.maxX - 190)
+        #expect(compact.maxX <= composer.maxX - 165)
         // Expanded card floats cleanly above the composer, right-aligned, never covering input text or model picker.
         #expect(expanded.minY == composer.maxY + 8)
         #expect(expanded.maxX == composer.maxX)
         #expect(!expanded.intersects(composer))
 
-        // Narrow composer (< 240 + width + 190): compact pill also floats cleanly above composer instead of overlapping model picker.
+        // Narrow composer (< 240 + width + 165): compact pill also floats cleanly above composer instead of overlapping model picker.
         let narrowComposer = CGRect(x: -900, y: 155, width: 420, height: 100)
         let aboveNarrow = AntigravityOverlayPlacement.frame(window: window, composer: narrowComposer, screen: screen,
                                                             size: CGSize(width: 220, height: 26), capsuleHeight: 26)
@@ -32,12 +32,12 @@ struct AntigravityOverlayTests {
         let singleLine = CGRect(x: -1020, y: 205, width: 864, height: 34)
         let belowText = AntigravityOverlayPlacement.frame(window: window, composer: singleLine, screen: screen,
                                                           size: CGSize(width: 220, height: 26), capsuleHeight: 26)
-        #expect(belowText.minY == singleLine.minY - 26 - 10)
+        #expect(belowText.minY == singleLine.minY - 26 - 8)
         #expect(belowText.minX >= singleLine.minX + 240)
 
         let fallback = AntigravityOverlayPlacement.frame(window: window, composer: nil, screen: screen,
                                                          size: CGSize(width: 220, height: 26), capsuleHeight: 26)
-        #expect(fallback.minY == window.minY + 26)
+        #expect(fallback.minY == window.minY + 30)
         #expect(fallback.minX >= window.minX + 240)
         #expect(fallback.maxX <= window.maxX - 240)
         #expect(window.contains(fallback))

@@ -5,7 +5,7 @@ struct AntigravityOverlayPlacement {
     /// Reserved horizontal width inside the composer's bottom toolbar:
     /// left side (`+ Model v`) and right side (`Auto v`, mic, send).
     private static let toolbarLeftReserved: CGFloat = 240
-    private static let toolbarRightReserved: CGFloat = 190
+    private static let toolbarRightReserved: CGFloat = 165
 
     static func frame(window: CGRect, composer: CGRect?, screen: CGRect, size: CGSize, capsuleHeight: CGFloat) -> CGRect {
         let gap: CGFloat = 8
@@ -22,9 +22,9 @@ struct AntigravityOverlayPlacement {
                 // Center the compact pill inside the free gap of the composer's bottom toolbar.
                 x = leftSafe + (availableToolbarWidth - size.width) / 2
                 if composer.height >= 64 {
-                    base = composer.minY + 11
+                    base = composer.minY + 15
                 } else {
-                    base = max(window.minY + 12, composer.minY - capsuleHeight - 10)
+                    base = max(window.minY + 15, composer.minY - capsuleHeight - 8)
                 }
             } else {
                 // Expanded card or narrow composer: float cleanly above the composer, right-aligned,
@@ -34,12 +34,12 @@ struct AntigravityOverlayPlacement {
             }
         } else {
             // Fallback without Accessibility permission: center in the chat column's free toolbar gap
-            // (shifted slightly right of window.midX to account for the left sidebar, while keeping
+            // (shifted right of window.midX to account for the left sidebar, while keeping
             // >= 240pt clearance from the right edge so Auto/mic/send buttons are never covered).
-            let preferredX = window.midX + 95 - size.width / 2
+            let preferredX = window.midX + 145 - size.width / 2
             let maxSafeX = window.maxX - 240 - size.width
             x = max(window.minX + toolbarLeftReserved, min(preferredX, maxSafeX))
-            base = isExpanded ? (window.minY + 108) : (window.minY + 26)
+            base = isExpanded ? (window.minY + 112) : (window.minY + 30)
         }
 
         let clampedX = min(max(x, screen.minX + gap), max(screen.minX + gap, screen.maxX - gap - size.width))
