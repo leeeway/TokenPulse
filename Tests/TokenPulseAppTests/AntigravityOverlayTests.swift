@@ -15,13 +15,13 @@ struct AntigravityOverlayTests {
         // Compact pill sits inside the free gap of the bottom toolbar (clear of left model picker and right buttons).
         #expect(compact.minY == composer.minY + 11)
         #expect(compact.minX >= composer.minX + 240)
-        #expect(compact.maxX <= composer.maxX - 152)
+        #expect(compact.maxX <= composer.maxX - 190)
         // Expanded card floats cleanly above the composer, right-aligned, never covering input text or model picker.
         #expect(expanded.minY == composer.maxY + 8)
         #expect(expanded.maxX == composer.maxX)
         #expect(!expanded.intersects(composer))
 
-        // Narrow composer (< 240 + width + 152): compact pill also floats cleanly above composer instead of overlapping model picker.
+        // Narrow composer (< 240 + width + 190): compact pill also floats cleanly above composer instead of overlapping model picker.
         let narrowComposer = CGRect(x: -900, y: 155, width: 420, height: 100)
         let aboveNarrow = AntigravityOverlayPlacement.frame(window: window, composer: narrowComposer, screen: screen,
                                                             size: CGSize(width: 220, height: 26), capsuleHeight: 26)
@@ -38,7 +38,8 @@ struct AntigravityOverlayTests {
         let fallback = AntigravityOverlayPlacement.frame(window: window, composer: nil, screen: screen,
                                                          size: CGSize(width: 220, height: 26), capsuleHeight: 26)
         #expect(fallback.minY == window.minY + 26)
-        #expect(fallback.maxX == window.maxX - 164)
+        #expect(fallback.minX >= window.minX + 240)
+        #expect(fallback.maxX <= window.maxX - 240)
         #expect(window.contains(fallback))
         #expect(AntigravityWindowLocator.appKitRect(CGRect(x: -100, y: -80, width: 500, height: 250), desktopTop: 900).minY == 730)
     }

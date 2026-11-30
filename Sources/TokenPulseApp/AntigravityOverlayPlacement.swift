@@ -5,7 +5,7 @@ struct AntigravityOverlayPlacement {
     /// Reserved horizontal width inside the composer's bottom toolbar:
     /// left side (`+ Model v`) and right side (`Auto v`, mic, send).
     private static let toolbarLeftReserved: CGFloat = 240
-    private static let toolbarRightReserved: CGFloat = 152
+    private static let toolbarRightReserved: CGFloat = 190
 
     static func frame(window: CGRect, composer: CGRect?, screen: CGRect, size: CGSize, capsuleHeight: CGFloat) -> CGRect {
         let gap: CGFloat = 8
@@ -33,10 +33,12 @@ struct AntigravityOverlayPlacement {
                 base = composer.maxY + gap
             }
         } else {
-            // Fallback without Accessibility permission: anchor right-of-center near the bottom
-            // toolbar so we stay clear of both the left sidebar/model picker and the right send buttons.
-            let preferredX = window.maxX - toolbarRightReserved - 12 - size.width
-            x = max(window.minX + toolbarLeftReserved, preferredX)
+            // Fallback without Accessibility permission: center in the chat column's free toolbar gap
+            // (shifted slightly right of window.midX to account for the left sidebar, while keeping
+            // >= 240pt clearance from the right edge so Auto/mic/send buttons are never covered).
+            let preferredX = window.midX + 95 - size.width / 2
+            let maxSafeX = window.maxX - 240 - size.width
+            x = max(window.minX + toolbarLeftReserved, min(preferredX, maxSafeX))
             base = isExpanded ? (window.minY + 108) : (window.minY + 26)
         }
 
