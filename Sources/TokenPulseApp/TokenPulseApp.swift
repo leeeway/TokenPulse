@@ -14,12 +14,15 @@ struct TokenPulseMainApp: App {
         MenuBarExtra {
             DashboardPopoverView(viewModel: viewModel)
                 .frame(width: 430)
+                .background(DashboardVisibilityObserver { visible in
+                    viewModel.dashboardVisibilityChanged(visible)
+                })
         } label: {
             let compact = viewModel.displayMode == .quotaOnly
             let text = viewModel.menuBarText
             let highBurnRate = viewModel.snapshot.isHighBurnRate
             HStack(spacing: compact ? 2 : 4) {
-                if viewModel.lowestQuota?.isLow == true {
+                if viewModel.showsMenuBarQuotaWarning {
                     if let image = QuotaIndicator.menuBarWarningImage {
                         Image(nsImage: image).renderingMode(.original)
                     } else {
@@ -40,6 +43,42 @@ struct TokenPulseMainApp: App {
         }
         .menuBarExtraStyle(.window)
 
+    }
+}
+
+struct AntigravityQuotaDetails: View {
+    let display: AppViewModel.AntigravityDisplay?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let display {
+                let snapshot = display.snapshot
+                Text("CLI 账号标记 \(snapshot.account ?? "未知") · 同步于 \(snapshot.recordedAt.formatted(date: .omitted, time: .shortened))")
+                    .foregroundStyle(.secondary)
+                if snapshot.rows.isEmpty {
+                    Text("CLI 暂未返回可用配额。").foregroundStyle(.secondary)
+                }
+                ForEach(snapshot.rows, id: \.bucket) { row in
+                    let indicator = QuotaIndicator(usedPercent: 100 - row.remainingPercent, expired: !display.current.contains(row))
+                    HStack(alignment: .top) {
+                        indicator.dot.padding(.top, 4)
+                        Text(row.label)
+                        Spacer(minLength: 8)
+                        VStack(alignment: .trailing, spacing: 2) {
+                            Text(indicator.percentText.map { "剩余 \($0)" } ?? indicator.status)
+                                .fontWeight(.semibold)
+                                .foregroundStyle(indicator.color)
+                            Text("重置 \(row.resetsAt.formatted(date: .abbreviated, time: .shortened))")
+                                .foregroundStyle(.secondary)
+                        }
+                        .fixedSize(horizontal: true, vertical: false)
+                    }
+                }
+            } else {
+                Text("等待 Antigravity CLI 状态行同步。").foregroundStyle(.secondary)
+            }
+        }
+        .font(.system(size: 11))
     }
 }
 
@@ -67,13 +106,34 @@ struct DashboardPopoverView: View {
             if !viewModel.codexQuotas.isEmpty || s.providers.contains(where: { $0.provider == .codex && $0.rateLimit != nil }) {
                 CodexQuotaView(observations: viewModel.codexQuotas, now: max(viewModel.quotaNow, s.generatedAt))
             }
+            if viewModel.antigravityDisplay != nil || viewModel.showsAntigravityOverlay {
+                antigravityQuotaSection
+            }
             providerBreakdownSection
             sevenDayChartSection
             footerSection
         }
         .padding(14)
         .background(Color(NSColor.windowBackgroundColor))
-        .background(DashboardVisibilityObserver { visible in viewModel.dashboardVisibilityChanged(visible) })
+    }
+
+    private var antigravityQuotaSection: some View {
+        DisclosureGroup {
+            AntigravityQuotaDetails(display: viewModel.antigravityDisplay)
+                .padding(.top, 6)
+        } label: {
+            let active = viewModel.antigravityDisplay?.current ?? []
+            let indicator = QuotaIndicator(usedPercent: active.map(\.remainingPercent).min().map { 100 - $0 }, expired: active.isEmpty)
+            HStack {
+                Text("Antigravity CLI 配额").fontWeight(.semibold)
+                Spacer()
+                Text(indicator.percentText.map { "最低剩余 \($0)" } ?? indicator.status)
+                    .foregroundStyle(indicator.color)
+            }
+            .font(.system(size: 11))
+        }
+        .padding(8)
+        .background(.quaternary.opacity(0.36), in: RoundedRectangle(cornerRadius: 8))
     }
 
     // MARK: - Header
@@ -326,6 +386,13 @@ struct DashboardPopoverView: View {
     private var footerSection: some View {
         HStack {
             Menu {
+                Toggle("在 Antigravity 输入框内展示", isOn: $viewModel.showsAntigravityOverlay)
+                if viewModel.showsAntigravityOverlay {
+                    Button("允许定位 Antigravity 输入框…") {
+                        AntigravityOverlayController.requestPrecisePlacementPermission()
+                    }
+                }
+                Divider()
                 ForEach(MenuBarDisplayMode.allCases) { mode in
                     Button {
                         viewModel.displayMode = mode

@@ -174,6 +174,24 @@ open dist/TokenPulse.app
 ./dist/tokenpulse --json
 ```
 
+### 3. 接入 Antigravity CLI 配额（可选）
+
+将以下 `statusLine` 属性合并到 `~/.gemini/antigravity-cli/settings.json`，把命令中的路径改为实际安装位置。如果已经配置自定义状态行，请先备份旧命令；此配置使用 TokenPulse 作为自定义状态行，并保留 CLI 内置状态行。[Google 官方状态行文档](https://antigravity.google/docs/cli/statusline/)
+
+```json
+{
+  "statusLine": {
+    "type": "command",
+    "command": "\"/Applications/TokenPulse.app/Contents/Helpers/tokenpulse\" --antigravity-statusline",
+    "stack_with_default": true
+  }
+}
+```
+
+在 TokenPulse 的「状态栏样式」菜单中打开「在 Antigravity 输入框内展示」即可启用。它只在 Antigravity 桌面窗口处于前台时贴靠在输入框底部工具栏内，以紧凑浅色胶囊样式展示 5 小时 / 周最低剩余比例与实时 Token 速率（`tok/s`）。点击后可向上展开查看各配额池和重置时间，再点可收起，明细里也能直接关闭。使用「允许定位 Antigravity 输入框」可以选择授予 macOS 辅助功能权限，以便精准贴靠输入框位置；TokenPulse 仅读取界面几何信息，不读输入内容。[Windows 接入说明](windows/README.md#antigravity-cli-配额可选)
+
+配额属于最近一次写入状态行的 CLI 账号，桌面客户端的 Token 用量仍来自本机日志。TokenPulse 只落盘配额池、余量、时间和从账号邮箱生成的短标记。重置到点或五分钟未同步时显示「待更新」。用 `/statusline disable` 可停止同步，需要删除快照时清理 `~/Library/Application Support/TokenPulse/antigravity-quota.json`。
+
 ---
 
 ## 🧩 Adding a New Provider Adapter / 贡献新适配器

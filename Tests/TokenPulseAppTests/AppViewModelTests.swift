@@ -415,6 +415,32 @@ struct AppViewModelTests {
     }
 
     @Test @MainActor
+    func antigravityOverlayTogglePersistsWithoutChangingMenuBarStyle() throws {
+        let suite = "TokenPulse.Tests." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let collector = ControlledCollector()
+        let model = AppViewModel(collector: collector, defaults: defaults, startsAutomatically: false)
+        model.displayMode = .iconOnly
+        model.showsAntigravityOverlay = true
+        #expect(model.displayMode == .iconOnly)
+        #expect(model.showsAntigravityOverlay)
+
+        let reopened = AppViewModel(collector: collector, defaults: defaults, startsAutomatically: false)
+        #expect(reopened.displayMode == .iconOnly)
+        #expect(reopened.showsAntigravityOverlay)
+        reopened.showsAntigravityOverlay = false
+        #expect(!reopened.showsAntigravityOverlay)
+        #expect(reopened.displayMode == .iconOnly)
+        #expect(collector.scanCount == 0)
+
+        // Legacy stored antigravity_quota displayMode falls back safely to quotaOnly.
+        defaults.set("antigravity_quota", forKey: "displayMode")
+        let migrated = AppViewModel(collector: collector, defaults: defaults, startsAutomatically: false)
+        #expect(migrated.displayMode == .quotaOnly)
+    }
+
+    @Test @MainActor
     func compactMenuBarShowsLowestActiveQuotaAndKeepsOtherModesAvailable() async throws {
         let suite = "TokenPulse.Tests." + UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))

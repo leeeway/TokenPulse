@@ -47,6 +47,7 @@ public sealed record LogSource(string Provider, string Path, bool SingleFile, bo
 public sealed class SettingsStore(string? filePath = null)
 {
     public string FilePath { get; } = filePath ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TokenPulse", "settings.json");
+    private string CapsulePreferencePath => Path.Combine(Path.GetDirectoryName(FilePath)!, "antigravity-capsule.json");
     public (Settings Settings, string? Warning) Load()
     {
         try
@@ -65,12 +66,31 @@ public sealed class SettingsStore(string? filePath = null)
     public void Save(Settings settings)
     {
         settings.Validate();
-        Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
-        var temporary = FilePath + ".tmp";
+        WriteAtomically(FilePath, JsonSerializer.Serialize(settings, new JsonSerializerOptions { WriteIndented = true }));
+    }
+
+    public (bool Visible, string? Warning) LoadAntigravityCapsuleVisibility()
+    {
+        try { return (JsonSerializer.Deserialize<bool>(File.ReadAllText(CapsulePreferencePath)), null); }
+        catch (FileNotFoundException) { return (true, null); }
+        catch (DirectoryNotFoundException) { return (true, null); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return (true, "Antigravity 胶囊设置读取失败：" + ex.Message);
+        }
+    }
+
+    public void SaveAntigravityCapsuleVisibility(bool visible) =>
+        WriteAtomically(CapsulePreferencePath, JsonSerializer.Serialize(visible));
+
+    private static void WriteAtomically(string path, string contents)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var temporary = path + ".tmp";
         try
         {
-            File.WriteAllText(temporary, JsonSerializer.Serialize(settings, new JsonSerializerOptions { WriteIndented = true }));
-            File.Move(temporary, FilePath, true);
+            File.WriteAllText(temporary, contents);
+            File.Move(temporary, path, true);
         }
         finally { if (File.Exists(temporary)) File.Delete(temporary); }
     }

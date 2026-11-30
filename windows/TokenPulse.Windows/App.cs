@@ -17,6 +17,7 @@ internal sealed class App : Application
     private IReadOnlyList<QuotaObservation> quotas = [];
     private bool hasUnverifiedQuota;
     private bool quotaRefreshPending;
+    private bool readingAntigravityQuota;
     private DateTimeOffset lastRefreshStartedAt;
     private QuotaAlerts quotaAlerts = new();
     private string QuotaAlertsPath => Path.Combine(Path.GetDirectoryName(store.FilePath)!, "quota-alerts.json");
@@ -25,6 +26,8 @@ internal sealed class App : Application
     private TrayIcon? tray;
     private QuotaLedgerSession? ledger;
     private QuotaLedgerWindow? ledgerWindow;
+    private AntigravityQuota? antigravityQuota;
+    private AntigravityQuotaWindow? antigravityWindow;
     private LedgerRefresh? pendingLedgerRefresh;
     private bool updatingLedger;
     private Mutex? instance;
@@ -33,11 +36,37 @@ internal sealed class App : Application
     private Settings? scanSettings;
     private OllamaResult localModels = new([], "正在查询 Ollama…");
     private string? settingsWarning;
+    private string? capsulePreferenceWarning;
     private long renderRevision;
     private CancellationTokenSource? rendering;
 
     [STAThread]
-    public static int Main() => new App().Run();
+    public static int Main(string[] args)
+    {
+        if (args is ["--antigravity-statusline"]) return CaptureAntigravityStatusLine();
+        return new App().Run();
+    }
+
+    private static int CaptureAntigravityStatusLine()
+    {
+        Console.OutputEncoding = System.Text.Encoding.UTF8;
+        try
+        {
+            using var input = Console.OpenStandardInput();
+            var bytes = new byte[AntigravityQuota.MaxPayloadBytes + 1];
+            var length = input.ReadAtLeast(bytes, bytes.Length, false);
+            var now = DateTimeOffset.UtcNow;
+            var quota = AntigravityQuota.ParseStatusLine(bytes.AsMemory(0, length), now);
+            quota?.Save();
+            Console.WriteLine(quota?.StatusLine(now) ?? "TokenPulse · 配额待更新");
+            return 0;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Console.WriteLine("TokenPulse · 本地配额同步失败");
+            return 1;
+        }
+    }
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -71,8 +100,11 @@ internal sealed class App : Application
         }
         dashboard = new MainWindow(() => _ = RefreshAsync(), OpenSettings, () => _ = RenderAsync(), OpenLedger);
         MainWindow = dashboard;
-        tray = new TrayIcon(OpenDashboard, () => _ = RefreshAsync(), OpenSettings, () => Shutdown(), OpenLedger);
-        dashboard.ShowError(settingsWarning);
+        var (capsuleVisible, capsuleWarning) = store.LoadAntigravityCapsuleVisibility();
+        capsulePreferenceWarning = capsuleWarning;
+        tray = new TrayIcon(OpenDashboard, () => _ = RefreshAsync(), OpenSettings, () => Shutdown(), OpenLedger,
+            OpenAntigravityQuota, capsuleVisible, SaveAntigravityCapsuleVisibility);
+        ShowSettingsWarnings();
         if (smoke)
         {
             // Exercise real WPF controls and tray initialization on Windows without reading user logs.
@@ -107,6 +139,7 @@ internal sealed class App : Application
         var now = DateTimeOffset.UtcNow;
         UpdateQuotaTime(now);
         ledgerWindow?.AdvanceQuotaClock(now);
+        _ = RefreshAntigravityAsync();
         if (refreshing)
         {
             quotaRefreshPending |= queueIfBusy;
@@ -141,7 +174,7 @@ internal sealed class App : Application
                         if (!updatingLedger) _ = UpdateLedgerAsync(session);
                     }
                     localModels = new([], currentSettings.EnableOllama ? "正在查询 Ollama…" : "Ollama 查询已关闭");
-                    dashboard?.ShowError(settingsWarning);
+                    ShowSettingsWarnings();
                     await RenderAsync();
                 },
                 async models =>
@@ -161,6 +194,33 @@ internal sealed class App : Application
             quotaRefreshPending = false;
             if (refreshAgain && !stopping.IsCancellationRequested) _ = RefreshAsync();
         }
+    }
+
+    private async Task RefreshAntigravityAsync()
+    {
+        if (!settings.EnableAntigravity)
+        {
+            PublishAntigravity(null);
+            return;
+        }
+        if (readingAntigravityQuota) return;
+        readingAntigravityQuota = true;
+        try
+        {
+            var quota = await Task.Run(() => AntigravityQuota.Load());
+            if (!stopping.IsCancellationRequested) PublishAntigravity(settings.EnableAntigravity ? quota : null);
+        }
+        finally { readingAntigravityQuota = false; }
+    }
+
+    private void PublishAntigravity(AntigravityQuota? quota)
+    {
+        antigravityQuota = quota;
+        var now = DateTimeOffset.UtcNow;
+        var current = quota?.Rows.Where(row => quota.IsCurrent(row, now)).ToArray() ?? [];
+        dashboard?.UpdateAntigravityQuota(quota, current);
+        tray?.UpdateAntigravityQuota(quota is not null, current);
+        antigravityWindow?.UpdateQuota(quota, current);
     }
 
     private void PublishQuota(LiveQuotaScan update, Settings currentSettings)
@@ -251,6 +311,47 @@ internal sealed class App : Application
     {
         UpdateQuotaTime(DateTimeOffset.UtcNow);
         dashboard?.OpenNearTray();
+    }
+
+    private void ShowSettingsWarnings()
+    {
+        var warnings = new[] { settingsWarning, capsulePreferenceWarning }.OfType<string>().ToArray();
+        dashboard?.ShowError(warnings.Length == 0 ? null : string.Join("\n", warnings));
+    }
+
+    private bool SaveAntigravityCapsuleVisibility(bool visible)
+    {
+        try
+        {
+            store.SaveAntigravityCapsuleVisibility(visible);
+            if (!visible) antigravityWindow?.Close();
+            if (capsulePreferenceWarning is not null)
+            {
+                capsulePreferenceWarning = null;
+                ShowSettingsWarnings();
+            }
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            MessageBox.Show("Antigravity 胶囊设置未保存：" + ex.Message, "TokenPulse", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return false;
+        }
+    }
+
+    private void OpenAntigravityQuota()
+    {
+        if (!settings.EnableAntigravity) { OpenDashboard(); return; }
+        if (antigravityWindow is null)
+        {
+            antigravityWindow = new AntigravityQuotaWindow(OpenDashboard);
+            antigravityWindow.Closed += (_, _) => antigravityWindow = null;
+        }
+        var now = DateTimeOffset.UtcNow;
+        var quota = antigravityQuota;
+        antigravityWindow.UpdateQuota(quota, quota?.Rows.Where(row => quota.IsCurrent(row, now)).ToArray() ?? []);
+        antigravityWindow.OpenNearTray();
+        _ = RefreshAntigravityAsync();
     }
 
     private async Task RenderAsync()
@@ -358,6 +459,7 @@ internal sealed class App : Application
         timer.Stop(); resetTimer.Stop(); stopping.Cancel();
         if (dashboard is not null) { dashboard.AllowClose = true; dashboard.Close(); }
         ledgerWindow?.Close();
+        antigravityWindow?.Close();
         tray?.Dispose(); ollama.Dispose();
         if (ownsMutex) instance?.ReleaseMutex();
         instance?.Dispose();

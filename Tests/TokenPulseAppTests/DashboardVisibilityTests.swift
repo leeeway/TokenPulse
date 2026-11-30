@@ -24,10 +24,12 @@ struct DashboardVisibilityTests {
         }
         window.orderFrontRegardless()
         try await waitFor(true)
-        window.orderOut(nil)
+        probe.handleCloseRequest(1)
         try await waitFor(false)
         window.orderFrontRegardless()
         try await waitFor(true)
+        probe.handleCloseRequest(1)
+        #expect(window.isVisible)
         probe.stopObserving()
         try await waitFor(false)
         #expect(states == [true, false, true, false])

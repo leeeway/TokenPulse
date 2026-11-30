@@ -38,6 +38,27 @@ struct CLIOptions {
     }
 }
 
+if CommandLine.arguments.dropFirst() == ["--antigravity-statusline"] {
+    do {
+        let stdin = FileHandle.standardInput
+        var payload = Data()
+        while payload.count <= AntigravityQuota.maxPayloadBytes,
+              let chunk = try stdin.read(upToCount: AntigravityQuota.maxPayloadBytes + 1 - payload.count),
+              !chunk.isEmpty { payload.append(chunk) }
+        let now = Date()
+        if let quota = AntigravityQuota.parseStatusLine(payload, now: now) {
+            try quota.save()
+            print(quota.statusLine(at: now))
+        } else {
+            print("TokenPulse · 配额待更新")
+        }
+        exit(0)
+    } catch {
+        print("TokenPulse · 本地配额同步失败")
+        exit(1)
+    }
+}
+
 let options = CLIOptions.parse(args: CommandLine.arguments)
 let collector = UsageCollector()
 let snapshot = collector.collectSnapshot(window: options.window)

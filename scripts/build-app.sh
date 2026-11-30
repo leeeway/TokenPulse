@@ -5,10 +5,11 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
 echo "🔨 Building TokenPulse (release)..."
-swift build -c release
+swift build -c release "$@"
 
 APP_NAME="TokenPulse"
-APP_BUNDLE="$ROOT_DIR/dist/${APP_NAME}.app"
+DIST_DIR="${TOKENPULSE_DIST_DIR:-"$ROOT_DIR/dist"}"
+APP_BUNDLE="$DIST_DIR/${APP_NAME}.app"
 CONTENTS_DIR="$APP_BUNDLE/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
 RESOURCES_DIR="$CONTENTS_DIR/Resources"
@@ -17,8 +18,10 @@ rm -rf "$APP_BUNDLE"
 mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 
 cp ".build/release/TokenPulseApp" "$MACOS_DIR/$APP_NAME"
-cp ".build/release/tokenpulse" "$ROOT_DIR/dist/tokenpulse"
-chmod +x "$MACOS_DIR/$APP_NAME" "$ROOT_DIR/dist/tokenpulse"
+mkdir -p "$CONTENTS_DIR/Helpers"
+cp ".build/release/tokenpulse" "$CONTENTS_DIR/Helpers/tokenpulse"
+cp ".build/release/tokenpulse" "$DIST_DIR/tokenpulse"
+chmod +x "$MACOS_DIR/$APP_NAME" "$DIST_DIR/tokenpulse"
 
 cat > "$CONTENTS_DIR/Info.plist" << 'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -56,5 +59,5 @@ EOF
 codesign --force --deep --sign - "$APP_BUNDLE" 2>/dev/null || true
 
 echo "✅ Packaged macOS Menu Bar app at: $APP_BUNDLE"
-echo "✅ Built CLI binary at: $ROOT_DIR/dist/tokenpulse"
-echo "🚀 Run 'open dist/TokenPulse.app' to launch in your macOS Menu Bar!"
+echo "✅ Built CLI binary at: $DIST_DIR/tokenpulse"
+echo "🚀 Run 'open \"$APP_BUNDLE\"' to launch in your macOS Menu Bar!"

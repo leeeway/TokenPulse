@@ -76,9 +76,21 @@ public final class AppViewModel: ObservableObject {
         }
     }
     @Published public var displayMode: MenuBarDisplayMode {
-        didSet { defaults.set(displayMode.rawValue, forKey: "displayMode") }
+        didSet {
+            guard oldValue != displayMode else { return }
+            defaults.set(displayMode.rawValue, forKey: "displayMode")
+        }
     }
-    @Published public var snapshot: DashboardSnapshot
+    @Published var showsAntigravityOverlay: Bool {
+        didSet {
+            guard oldValue != showsAntigravityOverlay else { return }
+            defaults.set(showsAntigravityOverlay, forKey: "showsAntigravityOverlay")
+            antigravityOverlay?.setEnabled(showsAntigravityOverlay)
+        }
+    }
+    @Published public var snapshot: DashboardSnapshot {
+        didSet { antigravityOverlay?.updateTokensPerSecond(recentTokensPerSecond) }
+    }
     @Published public var isRefreshing = false
     @Published public var copiedToast = false
     @Published public private(set) var lastScanAt: Date?
@@ -86,6 +98,18 @@ public final class AppViewModel: ObservableObject {
     @Published public private(set) var ollamaStatus = "尚未查询 Ollama"
 
     @Published private(set) var codexQuotas: [QuotaObservation] = []
+    struct AntigravityDisplay: Equatable {
+        let snapshot: AntigravityQuota
+        let current: [AntigravityQuota.Row]
+
+        func minimumRemaining(for window: AntigravityQuota.Window) -> QuotaIndicator? {
+            guard let percent = current.lazy.filter({ $0.window == window }).map(\.remainingPercent).min() else { return nil }
+            return QuotaIndicator(usedPercent: 100 - percent, expired: false)
+        }
+    }
+    @Published private(set) var antigravityDisplay: AntigravityDisplay? {
+        didSet { antigravityOverlay?.updateDisplay(antigravityDisplay) }
+    }
     @Published private(set) var quotaNow: Date
     @Published private(set) var quotaNotificationsEnabled: Bool
     @Published private(set) var quotaNotificationStatus: String?
@@ -99,6 +123,9 @@ public final class AppViewModel: ObservableObject {
     private let clock: @Sendable () -> Date
     private var driver: BackgroundRefreshDriver?
     private var dashboardVisible = false
+    private var antigravityOverlay: AntigravityOverlayController?
+    private var antigravityOverlayVisible = false
+    private var antigravityPolling: Task<Void, Never>?
     private var eventTask: Task<Void, Never>?
     private var pendingRefresh = false
     private var pendingForce = false
@@ -129,6 +156,7 @@ public final class AppViewModel: ObservableObject {
         let window = defaults.string(forKey: "selectedWindow").flatMap(TimeWindow.init(rawValue:)) ?? .today
         selectedWindow = window
         displayMode = defaults.string(forKey: "displayMode").flatMap(MenuBarDisplayMode.init(rawValue:)) ?? .quotaOnly
+        showsAntigravityOverlay = defaults.bool(forKey: "showsAntigravityOverlay")
         snapshot = UsageCollector.buildSnapshot(allEvents: [], rateLimits: [:], runningLocalModels: [], window: window, now: clock())
         if startsAutomatically {
             driver = BackgroundRefreshDriver(directories: collector.logWatchDirectories,
@@ -143,7 +171,15 @@ public final class AppViewModel: ObservableObject {
             }, render: { [weak self] in
                 Task { @MainActor [weak self] in self?.renderFromCache() }
             })
+            antigravityOverlay = AntigravityOverlayController(visibilityChanged: { [weak self] visible in
+                self?.antigravityOverlayVisible = visible
+                self?.updateAntigravityPolling()
+            }, disable: { [weak self] in
+                self?.showsAntigravityOverlay = false
+            })
+            antigravityOverlay?.setEnabled(showsAntigravityOverlay)
             refreshAutomatically()
+            updateAntigravityPolling()
         }
     }
 
@@ -201,6 +237,10 @@ public final class AppViewModel: ObservableObject {
         }
     }
 
+    var recentTokensPerSecond: Double {
+        Double(snapshot.recentFiveMinTokens) / 300.0
+    }
+
     var lowestQuota: QuotaObservation? {
         codexQuotas.filter { !$0.isExpired(at: quotaNow) }.min { $0.remainingPercent < $1.remainingPercent }
     }
@@ -208,6 +248,10 @@ public final class AppViewModel: ObservableObject {
     var quotaHelp: String? {
         if let lowestQuota { return QuotaIndicator.summary(of: lowestQuota, at: quotaNow) }
         return codexQuotas.isEmpty ? nil : "Codex 配额待更新"
+    }
+
+    var showsMenuBarQuotaWarning: Bool {
+        lowestQuota?.isLow == true
     }
 
     func setQuotaNotifications(_ enabled: Bool) {
@@ -279,7 +323,34 @@ public final class AppViewModel: ObservableObject {
         guard visible != dashboardVisible else { return }
         dashboardVisible = visible
         driver?.setVisible(visible)
+        updateAntigravityPolling()
         if visible { refreshNow() }
+    }
+
+    private func updateAntigravityPolling() {
+        guard driver != nil, dashboardVisible || antigravityOverlayVisible else {
+            antigravityPolling?.cancel()
+            antigravityPolling = nil
+            return
+        }
+        guard antigravityPolling == nil else { return }
+        antigravityPolling = Task { [weak self] in
+            while !Task.isCancelled, self != nil {
+                await self?.readAntigravityQuota()
+                do { try await Task.sleep(for: .seconds(2), tolerance: .milliseconds(250)) }
+                catch { break }
+            }
+        }
+    }
+
+    private func readAntigravityQuota() async {
+        let snapshot = await Task.detached(priority: .utility) { AntigravityQuota.load() }.value
+        guard !Task.isCancelled else { return }
+        let now = clock()
+        let next = snapshot.map { quota in
+            AntigravityDisplay(snapshot: quota, current: quota.rows.filter { quota.isCurrent($0, at: now) })
+        }
+        if next != antigravityDisplay { antigravityDisplay = next }
     }
 
     /// Leading-edge coalescing prevents starvation during a continuous stream of

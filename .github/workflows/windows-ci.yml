@@ -29,6 +29,35 @@ jobs:
         run: dotnet run --project TokenPulse.Tests/TokenPulse.Tests.csproj -c Release
       - name: Publish self-contained Windows archive
         run: ./scripts/build.ps1
+      - name: Antigravity CLI status line smoke test
+        run: |
+          $start = [System.Diagnostics.ProcessStartInfo]::new()
+          $start.FileName = $env:ComSpec
+          $exe = (Resolve-Path ./dist/TokenPulse-Windows-x64/TokenPulse.exe).Path
+          $start.Arguments = '/d /s /c ""' + $exe + '" --antigravity-statusline"'
+          $start.UseShellExecute = $false
+          $start.RedirectStandardInput = $true
+          $start.RedirectStandardOutput = $true
+          $start.StandardInputEncoding = [System.Text.UTF8Encoding]::new($false)
+          $start.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+          $start.Environment['LOCALAPPDATA'] = Join-Path $env:RUNNER_TEMP 'tokenpulse-statusline-smoke'
+          $app = [System.Diagnostics.Process]::Start($start)
+          $reset = [DateTimeOffset]::UtcNow.AddHours(1).ToString('O')
+          $app.StandardInput.Write('{"product":"antigravity","quota":{"gemini-weekly":{"remaining_fraction":0.2,"reset_time":"' + $reset + '"}}}')
+          $app.StandardInput.Close()
+          $output = $app.StandardOutput.ReadToEndAsync()
+          if (-not $app.WaitForExit(10000)) {
+            $app.Kill($true)
+            throw 'Status line command timed out'
+          }
+          $file = Join-Path $start.Environment['LOCALAPPDATA'] 'TokenPulse/antigravity-quota.json'
+          if ($app.ExitCode -ne 0 -or $output.Result -notmatch '20%' -or -not (Test-Path $file)) {
+            throw "Status line command failed: $($app.ExitCode), $($output.Result)"
+          }
+          $quota = Get-Content $file -Raw | ConvertFrom-Json
+          if ($quota.rows[0].bucket -ne 'gemini-weekly' -or $quota.rows[0].remainingPercent -ne 20) {
+            throw 'Unexpected Antigravity quota cache'
+          }
       - name: WPF and tray startup smoke test
         run: |
           $app = Start-Process ./dist/TokenPulse-Windows-x64/TokenPulse.exe -ArgumentList '--smoke-test' -PassThru

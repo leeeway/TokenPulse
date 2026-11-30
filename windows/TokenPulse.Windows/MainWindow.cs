@@ -1,7 +1,6 @@
 using System.ComponentModel;
 using System.Windows.Interop;
 using System.Windows.Media.Imaging;
-using Forms = System.Windows.Forms;
 
 namespace TokenPulse.Windows;
 
@@ -24,6 +23,8 @@ internal sealed class MainWindow : Window
     private readonly StackPanel providerRows = new();
     private readonly StackPanel quotaRows = new();
     private readonly Border quotaCard;
+    private readonly AntigravityQuotaDetails antigravityRows = new();
+    private readonly Expander antigravityCard;
     private IReadOnlyList<QuotaObservation> shownQuotas = [];
     private DateTimeOffset quotaRenderedAt;
     private readonly System.Windows.Controls.Primitives.UniformGrid trend = new() { Rows = 1, Columns = 7 };
@@ -127,6 +128,13 @@ internal sealed class MainWindow : Window
         quotaCard.Margin = new Thickness(0, 0, 0, 10);
         quotaCard.Visibility = Visibility.Collapsed;
         body.Children.Add(quotaCard);
+        antigravityCard = new Expander
+        {
+            Content = antigravityRows,
+            Margin = new Thickness(0, 0, 0, 10),
+            Visibility = Visibility.Collapsed
+        };
+        body.Children.Add(antigravityCard);
         var products = Ui.Columns(new(1, GridUnitType.Star), GridLength.Auto, GridLength.Auto);
         Ui.Put(products, Ui.Text("产品用量", 12, Ui.Ink, FontWeights.SemiBold), 0);
         Ui.Put(products, providerCount, 1);
@@ -312,6 +320,18 @@ internal sealed class MainWindow : Window
         foreach (var observation in observations) AddQuota(quotaRows, observation, now);
     }
 
+    internal void UpdateAntigravityQuota(AntigravityQuota? quota, IReadOnlyList<AntigravityQuota.Row> current)
+    {
+        if (!antigravityRows.Update(quota, current)) return;
+        antigravityCard.Visibility = quota is null ? Visibility.Collapsed : Visibility.Visible;
+        if (quota is null) return;
+
+        var minimum = current.MinBy(r => r.RemainingPercent);
+        var indicator = QuotaIndicator.FromUsage(minimum is null ? null : 100 - minimum.RemainingPercent, minimum is null);
+        antigravityCard.Header = indicator.StatusLabel("Antigravity CLI 配额 · " +
+            (indicator.PercentText is { } percent ? "最低剩余 " + percent : indicator.Status));
+    }
+
     private static void AddQuota(Panel panel, QuotaObservation quota, DateTimeOffset now)
     {
         Ui.Gap(panel, 8);
@@ -387,23 +407,7 @@ internal sealed class MainWindow : Window
     {
         if (IsVisible) { Activate(); return; }
         Show();
-        if (WindowState == WindowState.Maximized) { Activate(); return; }
-        var area = Forms.Screen.FromPoint(Forms.Cursor.Position).WorkingArea; var handle = new WindowInteropHelper(this).Handle;
-        NativePosition.SetWindowPos(handle, IntPtr.Zero, area.Left, area.Top, 0, 0, 0x0015);
-        // Clamp only this initial placement. Persistent Window.MaxWidth/MaxHeight constraints
-        // would also constrain a later OS maximize or a move to another monitor.
-        UpdateLayout();
-        if (NativePosition.GetWindowRect(handle, out var bounds))
-        {
-            var width = Math.Min(bounds.Right - bounds.Left, area.Width - 24); var height = Math.Min(bounds.Bottom - bounds.Top, area.Height - 24);
-            NativePosition.SetWindowPos(handle, IntPtr.Zero, area.Right - width - 12, area.Bottom - height - 12, width, height, 0x0014);
-        }
+        if (WindowState != WindowState.Maximized) Ui.PositionNearTray(this);
         Activate();
-    }
-    private static class NativePosition
-    {
-        [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)] internal struct Rect { public int Left, Top, Right, Bottom; }
-        [System.Runtime.InteropServices.DllImport("user32.dll")][return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)] internal static extern bool GetWindowRect(IntPtr window, out Rect rectangle);
-        [System.Runtime.InteropServices.DllImport("user32.dll")][return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)] internal static extern bool SetWindowPos(IntPtr window, IntPtr insertAfter, int x, int y, int width, int height, uint flags);
     }
 }

@@ -18,6 +18,54 @@ async Task Test(string name, Func<Task> test)
 }
 Task Sync(Action test) { test(); return Task.CompletedTask; }
 
+await Test("Antigravity official status line: validated pools, expiry and private local snapshots", () => Sync(() =>
+{
+    var observed = DateTimeOffset.Parse("2026-11-30T10:00:00Z");
+    var payload = """
+        {"product":"antigravity","email":"sample@example.invalid","cwd":"/private/project","session_id":"secret-session",
+         "quota":{
+          "gemini-weekly":{"remaining_fraction":0.8,"reset_time":"2026-12-02T10:00:00Z"},
+          "gemini-5h":{"remaining_fraction":0.2,"reset_time":"2026-11-30T18:02:00+08:00"},
+          "claude-weekly":{"remaining_fraction":0,"reset_time":"2026-12-02T10:00:00Z"},
+          "credits":{"remaining_amount":400,"reset_time":"2026-12-02T10:00:00Z"},
+          "boolean":{"remaining_fraction":true,"reset_time":"2026-12-02T10:00:00Z"},
+          "disabled":{"remaining_fraction":0.3,"reset_time":"2026-12-02T10:00:00Z","disabled":true},
+          "no-reset":{"remaining_fraction":0.3},"fraction-outside":{"remaining_fraction":42,"reset_time":"2026-12-02T10:00:00Z"}
+         }}
+        """u8.ToArray();
+    var quota = AntigravityQuota.ParseStatusLine(payload, observed)!;
+    Check(quota.Rows.Select(r => r.Label).SequenceEqual(["claude · 周", "gemini · 5 小时", "gemini · 周"]), "quota pools");
+    Check(quota.Rows.Select(r => r.RemainingPercent).SequenceEqual([0, 20, 80]), "remaining percentages");
+    Check(quota.Rows.All(r => quota.IsCurrent(r, observed)), "initial freshness");
+    Check(!quota.IsCurrent(quota.Rows[1], observed.AddSeconds(120)), "expiry at reset");
+    Check(quota.IsCurrent(quota.Rows[2], observed.AddSeconds(299)), "fresh before age limit");
+    Check(!quota.IsCurrent(quota.Rows[2], observed.AddSeconds(300)), "expired at age limit");
+    Check(quota.StatusLine(observed.AddSeconds(300)).Contains("待更新"), "expired status");
+    Check(AntigravityQuota.ParseStatusLine("""{"quota":{}}"""u8.ToArray(), observed) is null, "source marker");
+    Check(AntigravityQuota.ParseStatusLine(new byte[AntigravityQuota.MaxPayloadBytes + 1], observed) is null, "payload bound");
+    var directory = Directory.CreateTempSubdirectory("tokenpulse-antigravity-");
+    try
+    {
+        var path = Path.Combine(directory.FullName, "quota.json");
+        quota.Save(path);
+        var stored = File.ReadAllText(path);
+        foreach (var value in new[] { "sample@", "/private/project", "secret-session", "remaining_amount" })
+            Check(!stored.Contains(value), "snapshot leaked " + value);
+        Check(quota.Account?.Length == 8, "short account marker");
+        AntigravityQuota.ParseStatusLine(payload, observed.AddSeconds(59))!.Save(path);
+        Equal(observed, AntigravityQuota.Load(path)!.RecordedAt);
+        AntigravityQuota.ParseStatusLine(payload, observed.AddSeconds(60))!.Save(path);
+        Equal(observed.AddSeconds(60), AntigravityQuota.Load(path)!.RecordedAt);
+        var switched = AntigravityQuota.ParseStatusLine("""{"product":"antigravity","email":"b@example.invalid","quota":{}}"""u8.ToArray(), observed.AddSeconds(61))!;
+        switched.Save(path);
+        var latest = AntigravityQuota.Load(path)!;
+        Check(latest.Account == switched.Account && latest.Account != quota.Account && latest.Rows.Length == 0, "a new account replaced all pools");
+        File.WriteAllText(path, """{"version":1,"rows":[]}""");
+        Check(AntigravityQuota.Load(path) is null, "invalid cache is ignored");
+    }
+    finally { directory.Delete(recursive: true); }
+}));
+
 await Test("Claude Swift fixture: counters, costs and cache savings", () => Sync(() =>
 {
     var result = Parse(Providers.Claude, Fixture("claude"));
@@ -512,6 +560,21 @@ await Test("Legacy settings retain defaults and new preferences persist together
     store.Save(changed); Equal(changed, store.Load().Settings);
     File.WriteAllText(store.FilePath, JsonSerializer.Serialize(changed with { BurnRateTokens = -1 }));
     Check(store.Load().Warning is not null, "corrupt thresholds should be visible");
+}));
+
+await Test("Antigravity tray preference persists independently of scanner settings", () => Sync(() =>
+{
+    using var folder = new TestDirectory();
+    var store = new SettingsStore(Path.Combine(folder.Path, "settings.json"));
+    store.Save(folder.Settings);
+    var original = File.ReadAllText(store.FilePath);
+    Equal((true, (string?)null), store.LoadAntigravityCapsuleVisibility());
+    store.SaveAntigravityCapsuleVisibility(false);
+    var reopened = new SettingsStore(store.FilePath);
+    Equal((false, (string?)null), reopened.LoadAntigravityCapsuleVisibility());
+    Equal(original, File.ReadAllText(store.FilePath));
+    reopened.SaveAntigravityCapsuleVisibility(true);
+    Equal((true, (string?)null), store.LoadAntigravityCapsuleVisibility());
 }));
 
 await Test("Unknown timestamps never move into calendar totals or burn alerts after append or restart", () => Sync(() =>

@@ -42,6 +42,7 @@ internal static class UiSnapshots
 
         try
         {
+            await CaptureAntigravityAsync(directory, now);
             RenderDashboard(Aggregation.Build(scan, TimeWindow.Today, now), scan, models);
             await ShowAndCapture(window, directory, "dashboard-warning");
             foreach (var size in new[] { new Size(1920, 1080), new Size(2560, 1440), new Size(3840, 2160) })
@@ -372,6 +373,76 @@ internal static class UiSnapshots
         }
         finally { Directory.Delete(temporary, recursive: true); }
     }
+    private static async Task CaptureAntigravityAsync(string directory, DateTimeOffset now)
+    {
+        AntigravityQuota.Row[] rows = [
+            new("gemini-5h", 20, now.AddHours(2).ToUnixTimeSeconds()),
+            new("gemini-weekly", 82, now.AddDays(3).ToUnixTimeSeconds())
+        ];
+        VerifyAntigravityTrayToggle(rows);
+        var quota = new AntigravityQuota(1, now.ToUnixTimeSeconds(), "abcd1234", rows);
+        var dashboardOpened = false;
+        var popup = new AntigravityQuotaWindow(() => dashboardOpened = true);
+        try
+        {
+            popup.UpdateQuota(quota, rows);
+            popup.OpenNearTray();
+            await ShowAndCapture(popup, directory, "antigravity-quota-details");
+            VerifyQuotaStatus(popup, "剩余 20%", Ui.Brush("#CB3746"));
+            VerifyQuotaStatus(popup, "剩余 82%", Ui.Green);
+            if (!Descendants<TextBlock>(popup).Any(t => t.Text == $"重置 {rows[1].ResetsAt.LocalDateTime:g}"))
+                throw new InvalidOperationException("Antigravity details did not show the reset time.");
+            popup.UpdateQuota(quota, [rows[1]]);
+            VerifyQuotaStatus(popup, "待更新", Ui.Muted);
+            Descendants<Button>(popup).Single(b => Equals(b.Content, "打开总览"))
+                .RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            if (popup.IsVisible || !dashboardOpened)
+                throw new InvalidOperationException("The Antigravity popup did not pass control to the dashboard.");
+        }
+        finally { if (popup.IsVisible) popup.Close(); }
+
+        var empty = new AntigravityQuotaWindow(() => { });
+        try
+        {
+            empty.UpdateQuota(null, []);
+            empty.OpenNearTray();
+            await ShowAndCapture(empty, directory, "antigravity-quota-waiting");
+            Descendants<Button>(empty).Single(b => Equals(b.ToolTip, "关闭"))
+                .RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            if (empty.IsVisible) throw new InvalidOperationException("The Antigravity popup close button did not dismiss it.");
+        }
+        finally { if (empty.IsVisible) empty.Close(); }
+    }
+
+    private static void VerifyAntigravityTrayToggle(IReadOnlyList<AntigravityQuota.Row> rows)
+    {
+        var dashboardOpened = 0;
+        var detailsOpened = 0;
+        var writes = new List<bool>();
+        var saveSucceeds = true;
+        using var tray = new TrayIcon(() => dashboardOpened++, () => { }, () => { }, () => { }, null,
+            () => detailsOpened++, true, visible =>
+            {
+                if (!saveSucceeds) return false;
+                writes.Add(visible);
+                return true;
+            });
+        tray.OpenPrimaryView();
+        tray.UpdateAntigravityQuota(true, rows);
+        tray.OpenPrimaryView();
+        tray.ToggleAntigravityCapsule();
+        tray.UpdateAntigravityQuota(true, rows);
+        tray.OpenPrimaryView();
+        saveSucceeds = false;
+        tray.ToggleAntigravityCapsule();
+        tray.OpenPrimaryView();
+        saveSucceeds = true;
+        tray.ToggleAntigravityCapsule();
+        tray.OpenPrimaryView();
+        if (dashboardOpened != 3 || detailsOpened != 2 || !writes.SequenceEqual([false, true]))
+            throw new InvalidOperationException("The Antigravity tray toggle did not persist or route primary clicks correctly.");
+    }
+
     private static void VerifyQuotaStatus(Window window, string text, SolidColorBrush expected)
     {
         var status = Descendants<TextBlock>(window).Single(t => t.Text == text);

@@ -65,6 +65,24 @@ Windows 面板采用紧凑的圆角窗口、分段周期选择、三张用量指
 
 数据源详情显示读取文件数与有效用量记录数；JSON 损坏行跳过并显示黄色检查提示。仅末行内容是合法但不完整的 JSON 对象前缀时，显示「疑似未写完，等待追加」，下次文件变化重新判断。无关的合法 JSON 记录不算损坏，也不算用量。该检查报告 JSON 语法问题，不代表验证了第三方所有事件字段。
 
+### Antigravity CLI 配额（可选）
+
+将以下 `statusLine` 属性合并到 `%USERPROFILE%\.gemini\antigravity-cli\settings.json`，把示例路径替换为解压后的 `TokenPulse.exe` 绝对路径。已有自定义状态行时先备份旧命令。[Google 官方状态行文档](https://antigravity.google/docs/cli/statusline/)
+
+```json
+{
+  "statusLine": {
+    "type": "command",
+    "command": "\"C:\\Tools\\TokenPulse\\TokenPulse.exe\" --antigravity-statusline",
+    "stack_with_default": true
+  }
+}
+```
+
+成功同步后，悬停托盘图标可看到最低余量，20% 或以下带警示标记。左键点击托盘图标可查看各配额池、重置时间和最近同步时间。点击弹窗里的「打开总览」可返回用量面板。配额属于最近一次写入状态行的 CLI 账号，桌面客户端用量仍来自本机日志。重置到点或五分钟未同步时显示「待更新」。用 `/statusline disable` 可停止同步，关闭 TokenPulse 的 Antigravity 数据源会隐藏配额。快照保存在 `%LOCALAPPDATA%\TokenPulse\antigravity-quota.json`。文件只包含配额池、余量、时间和从邮箱生成的短标记。
+
+右键点击托盘图标，用「显示 Antigravity 配额胶囊」切换托盘上的额度摘要。取消勾选后，左键点击恢复打开总览，仍可从右键菜单的「Antigravity 配额明细」查看额度。
+
 ### 自定义 JSONL
 
 兼容 Swift `TokenUsageEvent` 的 camelCase 字段，每行一个 JSON 对象，时间使用 ISO 8601；以下字段均必填，费用和缓存节省采用事件中给出的数值：

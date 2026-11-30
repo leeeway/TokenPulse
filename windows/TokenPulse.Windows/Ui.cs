@@ -104,6 +104,29 @@ internal static class Ui
         };
     }
     public static void ToggleMaximize(Window window) => window.WindowState = window.WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+
+    public static void PositionNearTray(Window window)
+    {
+        var area = System.Windows.Forms.Screen.FromPoint(System.Windows.Forms.Cursor.Position).WorkingArea;
+        var handle = new System.Windows.Interop.WindowInteropHelper(window).Handle;
+        SetWindowPos(handle, IntPtr.Zero, area.Left, area.Top, 0, 0, 0x0015);
+        // Place the window on the cursor's monitor before measuring at that monitor's DPI.
+        window.UpdateLayout();
+        if (!GetWindowRect(handle, out var bounds)) return;
+        var width = Math.Min(bounds.Right - bounds.Left, area.Width - 24);
+        var height = Math.Min(bounds.Bottom - bounds.Top, area.Height - 24);
+        SetWindowPos(handle, IntPtr.Zero, area.Right - width - 12, area.Bottom - height - 12, width, height, 0x0014);
+    }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct NativeRect { public int Left, Top, Right, Bottom; }
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool GetWindowRect(IntPtr window, out NativeRect rectangle);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool SetWindowPos(IntPtr window, IntPtr insertAfter, int x, int y, int width, int height, uint flags);
+
     [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
     public static Border Shell(FrameworkElement content, double maxWidth = 520, double maxHeight = 820)
