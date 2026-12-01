@@ -39,6 +39,17 @@ private final class MockOllamaProtocol: URLProtocol, @unchecked Sendable {
 
 @Suite("Mac correctness regressions", .serialized)
 struct MacRegressionTests {
+    @Test func logTimestampFastPathKeepsLegacyPrecisionAndTimezoneFallback() throws {
+        let whole = try #require(LogDateParser.parse("2026-12-01T03:11:01Z"))
+        #expect(LogDateParser.parse("2026-12-01T11:11:01+08:00") == whole)
+        #expect(LogDateParser.parse("2026-11-30T19:11:01-0800") == whole)
+        #expect(LogDateParser.parse("2026-12-01T03:11:01.1Z") == whole.addingTimeInterval(0.1))
+        #expect(LogDateParser.parse("2026-12-01T03:11:01.123456789Z") == whole.addingTimeInterval(0.123))
+        #expect(LogDateParser.parse("2026-12-01T03:11:01.999999999Z") == whole.addingTimeInterval(0.999))
+        #expect(LogDateParser.parse("2026-12-01T03:11:01.Z") == nil)
+        #expect(LogDateParser.parse(nil) == nil)
+    }
+
     @Test
     func undatedHistoryCannotBecomeRecentAfterAppendCacheOrRestart() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

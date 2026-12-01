@@ -10,6 +10,7 @@ final class AntigravityOverlayController {
     private let visibilityChanged: (Bool) -> Void
     private let disable: () -> Void
     private var activationObserver: NSObjectProtocol?
+    private var screenObserver: NSObjectProtocol?
     private var tracker: Task<Void, Never>?
     private var targetPID: pid_t?
     private var targetWindow: CGRect?
@@ -31,10 +32,17 @@ final class AntigravityOverlayController {
                                                      object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor [weak self] in self?.reconcileForeground() }
             }
+            screenObserver = NotificationCenter.default.addObserver(
+                forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in self?.layout() }
+            }
             reconcileForeground()
         } else if !enabled, let observer = activationObserver {
             center.removeObserver(observer)
             activationObserver = nil
+            if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
+            screenObserver = nil
             stopTracking()
         }
     }
@@ -46,13 +54,16 @@ final class AntigravityOverlayController {
     }
 
     func updateDisplay(_ display: AppViewModel.AntigravityDisplay?) {
+        guard state.display != display else { return }
         state.display = display
         scheduleLayout()
     }
 
     func updateTokensPerSecond(_ rate: Double) {
         let clamped = rate.isFinite ? max(0, rate) : 0
-        guard abs(state.tokensPerSecond - clamped) >= 0.05 else { return }
+        let previous = state.tokensPerSecond
+        guard (previous > 0) != (clamped > 0)
+            || AntigravityOverlayView.formatSpeed(previous) != AntigravityOverlayView.formatSpeed(clamped) else { return }
         state.tokensPerSecond = clamped
         scheduleLayout()
     }
@@ -96,12 +107,16 @@ final class AntigravityOverlayController {
             hide()
             return
         }
+        let windowMoved = targetWindow != window
+        let previousComposer = composer
         targetWindow = window
         if result.2 {
             composer = result.1
             lastComposerProbe = ProcessInfo.processInfo.systemUptime
         }
-        layout()
+        if windowMoved || previousComposer != composer || !isVisible || panel?.isVisible == false {
+            layout()
+        }
     }
 
     private func stopTracking() {
@@ -115,12 +130,11 @@ final class AntigravityOverlayController {
     }
 
     private func hide() {
+        guard isVisible else { return }
         panel?.orderOut(nil)
         state.expanded = false
-        if isVisible {
-            isVisible = false
-            visibilityChanged(false)
-        }
+        isVisible = false
+        visibilityChanged(false)
     }
 
     private func makePanelIfNeeded() {
@@ -166,7 +180,7 @@ final class AntigravityOverlayController {
         }
         makePanelIfNeeded()
         guard let panel, let hosting else { return }
-        panel.hasShadow = state.expanded
+        if panel.hasShadow != state.expanded { panel.hasShadow = state.expanded }
         hosting.layoutSubtreeIfNeeded()
         let fitting = hosting.fittingSize
         let width = state.expanded ? AntigravityOverlayView.expandedWidth : min(max(ceil(fitting.width), 204), 276)
@@ -264,7 +278,11 @@ struct AntigravityOverlayView: View {
 
     private var accessibilitySummary: String {
         let windows = [AntigravityQuota.Window.fiveHours, .weekly].map {
-            $0.shortLabel + " " + (state.display?.minimumRemaining(for: $0)?.percentText ?? "待同步")
+            let window = $0
+            guard let display = state.display, let value = display.minimumRemaining(for: window)?.percentText else {
+                return window.shortLabel + " 待同步"
+            }
+            return window.shortLabel + " " + (display.isHistorical(for: window) ? "上次同步 " : "") + value
         }.joined(separator: "，")
         return windows + "，" + Self.formatSpeed(state.tokensPerSecond)
     }
@@ -311,13 +329,18 @@ struct AntigravityOverlayView: View {
     }
 
     private var statusDotColor: Color {
-        let fiveHour = state.display?.minimumRemaining(for: .fiveHours)
-        let weekly = state.display?.minimumRemaining(for: .weekly)
+        let fiveHour = liveIndicator(for: .fiveHours)
+        let weekly = liveIndicator(for: .weekly)
         if case .low = fiveHour { return .red }
         if case .exhausted = fiveHour { return .red }
         if case .low = weekly { return .red }
         if case .exhausted = weekly { return .red }
         return Self.lavenderAccent
+    }
+
+    private func liveIndicator(for window: AntigravityQuota.Window) -> QuotaIndicator? {
+        guard let display = state.display, !display.isHistorical(for: window) else { return nil }
+        return display.minimumRemaining(for: window)
     }
 
     private var statusDot: some View {
@@ -333,7 +356,7 @@ struct AntigravityOverlayView: View {
     }
 
     private var ringProgress: CGFloat {
-        if let pct = state.display?.minimumRemaining(for: .fiveHours)?.remainingPercent {
+        if let pct = liveIndicator(for: .fiveHours)?.remainingPercent {
             return CGFloat(min(max(pct / 100.0, 0.08), 1.0))
         }
         return state.tokensPerSecond > 0 ? 0.35 : 0.22
@@ -364,13 +387,20 @@ struct AntigravityOverlayView: View {
 
     private func balance(_ window: AntigravityQuota.Window) -> some View {
         let remaining = state.display?.minimumRemaining(for: window)
+        let historical = remaining != nil && state.display?.isHistorical(for: window) == true
         return HStack(spacing: 3) {
             Text(window.shortLabel)
                 .foregroundStyle(.secondary)
             Text(remaining?.percentText ?? "—")
                 .fontWeight(.semibold)
-                .foregroundStyle(balanceColor(for: remaining))
+                .foregroundStyle(historical ? Color.secondary : balanceColor(for: remaining))
                 .monospacedDigit()
+            if historical {
+                Image(systemName: "clock")
+                    .font(.system(size: 8))
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
         }
         .lineLimit(1)
     }

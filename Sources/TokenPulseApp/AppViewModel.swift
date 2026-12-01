@@ -100,11 +100,27 @@ public final class AppViewModel: ObservableObject {
     @Published private(set) var codexQuotas: [QuotaObservation] = []
     struct AntigravityDisplay: Equatable {
         let snapshot: AntigravityQuota
-        let current: [AntigravityQuota.Row]
+        let available: [AntigravityQuota.Row]
+        let isStale: Bool
+
+        init(snapshot: AntigravityQuota, now: Date) {
+            self.snapshot = snapshot
+            available = snapshot.rows.filter { snapshot.isBeforeRecordedReset($0, at: now) }
+            isStale = now >= snapshot.freshUntil
+        }
 
         func minimumRemaining(for window: AntigravityQuota.Window) -> QuotaIndicator? {
-            guard let percent = current.lazy.filter({ $0.window == window }).map(\.remainingPercent).min() else { return nil }
+            guard let percent = available.lazy.filter({ $0.window == window }).map(\.remainingPercent).min() else { return nil }
             return QuotaIndicator(usedPercent: 100 - percent, expired: false)
+        }
+
+        func isHistorical(for window: AntigravityQuota.Window) -> Bool {
+            isStale || snapshot.rows.contains { $0.window == window && !available.contains($0) }
+        }
+
+        func nextTransition(after now: Date) -> Date? {
+            let readyAt = snapshot.recordedAt.addingTimeInterval(-5)
+            return (snapshot.rows.map(\.resetsAt) + [readyAt, snapshot.freshUntil]).filter { $0 > now }.min()
         }
     }
     @Published private(set) var antigravityDisplay: AntigravityDisplay? {
@@ -125,7 +141,7 @@ public final class AppViewModel: ObservableObject {
     private var dashboardVisible = false
     private var antigravityOverlay: AntigravityOverlayController?
     private var antigravityOverlayVisible = false
-    private var antigravityPolling: Task<Void, Never>?
+    private var antigravityQuotaMonitor: AntigravityQuotaMonitor?
     private var eventTask: Task<Void, Never>?
     private var pendingRefresh = false
     private var pendingForce = false
@@ -164,7 +180,9 @@ public final class AppViewModel: ObservableObject {
                 Task { @MainActor [weak self] in
                     switch trigger {
                     case .logs: self?.logsDidChange()
-                    case .fallback, .wake: self?.refreshAutomatically()
+                    case .fallback, .wake:
+                        self?.antigravityQuotaMonitor?.refresh()
+                        self?.refreshAutomatically()
                     case let .quotaReset(deadline): self?.quotaDeadlineReached(at: deadline)
                     }
                 }
@@ -173,13 +191,13 @@ public final class AppViewModel: ObservableObject {
             })
             antigravityOverlay = AntigravityOverlayController(visibilityChanged: { [weak self] visible in
                 self?.antigravityOverlayVisible = visible
-                self?.updateAntigravityPolling()
+                self?.updateAntigravityMonitoring()
             }, disable: { [weak self] in
                 self?.showsAntigravityOverlay = false
             })
             antigravityOverlay?.setEnabled(showsAntigravityOverlay)
             refreshAutomatically()
-            updateAntigravityPolling()
+            updateAntigravityMonitoring()
         }
     }
 
@@ -320,41 +338,31 @@ public final class AppViewModel: ObservableObject {
     }
 
     /// User actions bypass Ollama backoff; background events respect it.
-    public func refreshNow() { refresh(forceOllama: true) }
+    public func refreshNow() {
+        antigravityQuotaMonitor?.refresh()
+        refresh(forceOllama: true)
+    }
     func refreshAutomatically() { refresh(forceOllama: false) }
 
     func dashboardVisibilityChanged(_ visible: Bool) {
         guard visible != dashboardVisible else { return }
         dashboardVisible = visible
         driver?.setVisible(visible)
-        updateAntigravityPolling()
+        updateAntigravityMonitoring()
         if visible { refreshNow() }
     }
 
-    private func updateAntigravityPolling() {
+    private func updateAntigravityMonitoring() {
         guard driver != nil, dashboardVisible || antigravityOverlayVisible else {
-            antigravityPolling?.cancel()
-            antigravityPolling = nil
+            antigravityQuotaMonitor?.stop()
+            antigravityQuotaMonitor = nil
             return
         }
-        guard antigravityPolling == nil else { return }
-        antigravityPolling = Task { [weak self] in
-            while !Task.isCancelled, self != nil {
-                await self?.readAntigravityQuota()
-                do { try await Task.sleep(for: .seconds(2), tolerance: .milliseconds(250)) }
-                catch { break }
-            }
+        guard antigravityQuotaMonitor == nil else { return }
+        antigravityQuotaMonitor = AntigravityQuotaMonitor(clock: clock) { [weak self] next in
+            guard let self, next != antigravityDisplay else { return }
+            antigravityDisplay = next
         }
-    }
-
-    private func readAntigravityQuota() async {
-        let snapshot = await Task.detached(priority: .utility) { AntigravityQuota.load() }.value
-        guard !Task.isCancelled else { return }
-        let now = clock()
-        let next = snapshot.map { quota in
-            AntigravityDisplay(snapshot: quota, current: quota.rows.filter { quota.isCurrent($0, at: now) })
-        }
-        if next != antigravityDisplay { antigravityDisplay = next }
     }
 
     /// Leading-edge coalescing prevents starvation during a continuous stream of

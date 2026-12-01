@@ -62,11 +62,62 @@ struct AntigravityOverlayTests {
         }}
         """.utf8)
         let quota = try #require(AntigravityQuota.parseStatusLine(fixture, now: now))
-        let display = AppViewModel.AntigravityDisplay(snapshot: quota, current: quota.rows.filter { quota.isCurrent($0, at: now) })
+        let display = AppViewModel.AntigravityDisplay(snapshot: quota, now: now)
         #expect(display.minimumRemaining(for: .fiveHours) == .low(20))
         #expect(display.minimumRemaining(for: .weekly) == .ample(82))
-        let stale = AppViewModel.AntigravityDisplay(snapshot: quota, current: [])
-        #expect(stale.minimumRemaining(for: .fiveHours) == nil)
-        #expect(stale.minimumRemaining(for: .weekly) == nil)
+        #expect(display.nextTransition(after: now) == quota.freshUntil)
+        let stale = AppViewModel.AntigravityDisplay(snapshot: quota, now: quota.freshUntil)
+        #expect(stale.minimumRemaining(for: .fiveHours) == .low(20))
+        #expect(stale.isHistorical(for: .fiveHours))
+        #expect(stale.minimumRemaining(for: .weekly) == .ample(82))
+        let reset = try #require(quota.rows.first { $0.bucket == "gemini-5h" }).resetsAt
+        let afterReset = AppViewModel.AntigravityDisplay(snapshot: quota, now: reset)
+        #expect(afterReset.minimumRemaining(for: .fiveHours) == nil)
+        #expect(afterReset.minimumRemaining(for: .weekly) == nil)
+    }
+
+    @Test @MainActor func watchesAtomicStatusLineWrites() async throws {
+        try await verifyQuotaUpdates(throughFileEvents: true)
+    }
+
+    @Test @MainActor func repeatedQuotaReadsPublishOnlyChanges() async throws {
+        try await verifyQuotaUpdates(throughFileEvents: false)
+    }
+
+    @MainActor private func verifyQuotaUpdates(throughFileEvents: Bool) async throws {
+        let folder = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            .appendingPathComponent(".build/TokenPulse-quota-watch-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let location = folder.appendingPathComponent("antigravity-quota.json")
+        let now = Date(timeIntervalSince1970: 1_796_000_000)
+        let fixture = Data("""
+        {"product":"antigravity","quota":{"gemini-5h":{"remaining_fraction":0.4,"reset_time":"2026-12-10T10:00:00Z"}}}
+        """.utf8)
+        let quota = try #require(AntigravityQuota.parseStatusLine(fixture, now: now))
+        var events: [AppViewModel.AntigravityDisplay?] = []
+        let monitor = AntigravityQuotaMonitor(location: location, clock: { now }) { events.append($0) }
+        defer { monitor.stop() }
+        for _ in 0..<40 where events.isEmpty { try await Task.sleep(for: .milliseconds(25)) }
+        if !throughFileEvents {
+            monitor.refresh()
+            monitor.refresh()
+        }
+        try quota.save(to: location)
+        if !throughFileEvents { monitor.refresh() }
+        for _ in 0..<120 where events.last??.minimumRemaining(for: .fiveHours) == nil {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(events.last??.minimumRemaining(for: .fiveHours) == .watch(40))
+
+        let newPayload = Data(String(decoding: fixture, as: UTF8.self).replacingOccurrences(of: "0.4", with: "0.8").utf8)
+        let updated = try #require(AntigravityQuota.parseStatusLine(newPayload, now: now))
+        try updated.save(to: location)
+        if !throughFileEvents { monitor.refresh() }
+        for _ in 0..<120 where events.last??.minimumRemaining(for: .fiveHours) != .ample(80) {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(events.last??.minimumRemaining(for: .fiveHours) == .ample(80))
+        #expect(events.count == 3)
     }
 }

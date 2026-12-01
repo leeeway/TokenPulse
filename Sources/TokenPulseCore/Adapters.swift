@@ -48,6 +48,9 @@ private enum SourceAccess {
 
 /// Shared ISO8601 date parser supporting fractional and non-fractional seconds.
 public enum LogDateParser {
+    private static let utc = Date.ISO8601FormatStyle()
+    private static let fractionalUTC = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+
     // ISO8601DateFormatter lazily builds an expensive ICU formatter. Keep two
     // instances for all rows rather than rebuilding one or two for every date.
     // The lock also protects callers scanning different adapters concurrently.
@@ -66,6 +69,27 @@ public enum LogDateParser {
     private static let parser = Parser()
     public static func parse(_ raw: String?) -> Date? {
         guard let raw, !raw.isEmpty else { return nil }
+        // Native logs use UTC timestamps. Parse that format without entering
+        // the shared ICU formatter and keep its millisecond precision.
+        let bytes = raw.utf8
+        if bytes.last == 0x5A {
+            if bytes.count == 20, let date = try? utc.parse(raw) { return date }
+            if (22...30).contains(bytes.count) {
+                let fraction = bytes.dropFirst(19).dropLast()
+                if fraction.first == 0x2E, fraction.dropFirst().allSatisfy({ (0x30...0x39).contains($0) }),
+                   let date = try? fractionalUTC.parse(raw) {
+                    var milliseconds = 0
+                    var place = 100
+                    for digit in fraction.dropFirst().prefix(3) {
+                        milliseconds += Int(digit - 0x30) * place
+                        place /= 10
+                    }
+                    let truncated = Double(milliseconds) / 1000
+                    let seconds = (date.timeIntervalSinceReferenceDate - truncated).rounded()
+                    return Date(timeIntervalSinceReferenceDate: seconds + truncated)
+                }
+            }
+        }
         return parser.parse(raw)
     }
 }
@@ -220,7 +244,9 @@ public final class CodexAdapter: ProviderAdapter, @unchecked Sendable {
                   values.isRegularFile == true else { errors = true; continue }
             let key = fileURL.path
             visited.insert(key)
-            let session = fileURL.deletingPathExtension().lastPathComponent
+            var session = fileURL.deletingPathExtension().lastPathComponent
+            // Ledger grouping hashes this ID for every event in the file.
+            session.makeContiguousUTF8()
             let result = cache.read(at: fileURL, initial: ParserState(), matchingAny: Self.lineMarkers) { state, data, line, date in
                 state.consume(data, lineIndex: line, sessionId: session, fallbackDate: date)
             }
@@ -377,7 +403,8 @@ public final class CodexAdapter: ProviderAdapter, @unchecked Sendable {
             return CodexParsedLog(events: [], rateLimit: nil, observations: [], readSucceeded: false)
         }
         var state = ParserState()
-        let session = url.deletingPathExtension().lastPathComponent
+        var session = url.deletingPathExtension().lastPathComponent
+        session.makeContiguousUTF8()
         for (index, line) in content.split(separator: 0x0A, omittingEmptySubsequences: false).enumerated() {
             guard JSONLLineFilter.matches(line, any: lineMarkers) else { continue }
             state.consume(Data(line), lineIndex: index + 1, sessionId: session, fallbackDate: fallbackDate)
@@ -468,19 +495,19 @@ public final class AntigravityAdapter: ProviderAdapter, @unchecked Sendable {
         guard (input + cacheRead + output) > 0 else { return nil }
 
         let stepIndex = (json["step_index"] as? Int) ?? lineIndex
-        let timestamp = LogDateParser.parse(json["created_at"] as? String) ?? fallbackDate
+        let timestamp = LogDateParser.parse(json["created_at"] as? String)
 
         return TokenUsageEvent(
                 id: "agy-\(sessionId)-\(stepIndex)",
                 provider: .antigravity,
                 model: "gemini-antigravity",
-                timestamp: timestamp,
+                timestamp: timestamp ?? fallbackDate,
                 sessionId: sessionId,
                 inputTokens: input,
                 cacheWriteTokens: 0,
                 cacheReadTokens: cacheRead,
                 outputTokens: output,
-                hasKnownTimestamp: LogDateParser.parse(json["created_at"] as? String) != nil
+                hasKnownTimestamp: timestamp != nil
             )
     }
 

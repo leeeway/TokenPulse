@@ -291,14 +291,20 @@ struct CodexLedgerTests {
     @Test func customRangeIsHalfOpenAndUsesFrozenLocalDayAcrossDST() throws {
         let zone = try #require(TimeZone(identifier: "America/New_York"))
         let start = instant("2026-11-01T05:00:00Z")
-        let end = instant("2026-11-01T07:00:00Z")
+        let midnight = instant("2026-11-02T05:00:00Z")
+        let end = midnight.addingTimeInterval(1)
         func event(_ id: String, _ stamp: Date) -> TokenUsageEvent {
-            TokenUsageEvent(id: id, provider: .codex, model: "gpt-5", timestamp: stamp, sessionId: id, inputTokens: 1, outputTokens: 0)
+            TokenUsageEvent(id: id, provider: .codex, model: "gpt-5", timestamp: stamp, sessionId: "same-session", inputTokens: 1, outputTokens: 0)
         }
-        let input = CodexLedgerInput(events: [event("first-fold", start), event("second-fold", start.addingTimeInterval(3600)), event("end", end)], sourceAvailable: true)
+        let input = CodexLedgerInput(events: [
+            event("second-day", midnight), event("first-fold", start), event("end", end),
+            event("last-second", midnight.addingTimeInterval(-1)), event("second-fold", start.addingTimeInterval(3600))
+        ], sourceAvailable: true)
         let report = try CodexLedgerEngine.customReport(input: input, start: start, end: end, now: end.addingTimeInterval(1), timeZone: zone)
-        #expect(report.totals.totalTokens == 2 && report.days.count == 1)
-        #expect(report.days.first?.dateLabel == "2026-11-01")
+        #expect(report.totals.totalTokens == 4 && report.totals.sessions == 1)
+        #expect(report.days.map(\.dateLabel) == ["2026-11-01", "2026-11-02"])
+        #expect(report.days.map { $0.totals.totalTokens } == [3, 1])
+        #expect(report.days.map { $0.totals.sessions } == [1, 1])
         #expect(report.quotaUsedPercent == nil && !report.cycleStartInferred)
         #expect(throws: LedgerReportError.self) { try CodexLedgerEngine.customReport(input: input, start: end, end: start) }
         #expect(throws: LedgerReportError.self) { try CodexLedgerEngine.customReport(input: .empty(), start: start, end: end) }
@@ -336,6 +342,9 @@ struct CodexLedgerTests {
         _ = store.update(input: fixtureInput(), now: reportNow)
         let before = try Data(contentsOf: store.fileURL)
         _ = store.update(input: fixtureInput(now: reportNow.addingTimeInterval(10)), now: reportNow.addingTimeInterval(10))
+        #expect(try Data(contentsOf: store.fileURL) == before)
+        let reopened = CodexLedgerStore(directory: temp.url)
+        _ = reopened.update(input: fixtureInput(now: reportNow.addingTimeInterval(20)), now: reportNow.addingTimeInterval(20))
         #expect(try Data(contentsOf: store.fileURL) == before)
         let closedAt = cycleEnd.addingTimeInterval(1)
         let closed = store.update(input: fixtureInput(now: closedAt), now: closedAt)

@@ -53,14 +53,18 @@ public struct AntigravityQuota: Codable, Equatable, Sendable {
     public let rows: [Row]
 
     public var recordedAt: Date { Date(timeIntervalSince1970: TimeInterval(observedAt)) }
+    public var freshUntil: Date { recordedAt.addingTimeInterval(Self.freshness) }
     public static var location: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("TokenPulse/antigravity-quota.json")
     }
 
     public func isCurrent(_ row: Row, at now: Date) -> Bool {
-        let age = now.timeIntervalSince(recordedAt)
-        return age >= -5 && age < Self.freshness && now < row.resetsAt
+        now < freshUntil && isBeforeRecordedReset(row, at: now)
+    }
+
+    public func isBeforeRecordedReset(_ row: Row, at now: Date) -> Bool {
+        now.timeIntervalSince(recordedAt) >= -5 && now < row.resetsAt
     }
 
     public static func parseStatusLine(_ data: Data, now: Date) -> Self? {

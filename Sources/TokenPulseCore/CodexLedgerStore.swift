@@ -2,17 +2,27 @@ import Foundation
 
 /// Stores only frozen aggregate snapshots. Source logs are never copied or removed.
 public final class CodexLedgerStore: @unchecked Sendable {
-    private struct Envelope: Codable {
+    private struct Envelope: Codable, Equatable {
         var schemaVersion = 1
         var clearedAt: Date?
         var reports: [UsageReportSnapshot] = []
+
+        var comparableContent: Self {
+            var content = self
+            for index in content.reports.indices {
+                // A scan that only advances the clock does not need a disk write.
+                content.reports[index].generatedAt = .distantPast
+                content.reports[index].cutoffAt = .distantPast
+            }
+            return content
+        }
     }
     public let directory: URL
     public var fileURL: URL { directory.appendingPathComponent("ledger.json") }
     private let lock = NSLock()
     private var envelope = Envelope()
     private var loadError: String?
-    private var lastSignature: Data?
+    private var lastSavedContent: Envelope?
     private var lastInput = CodexLedgerInput.empty()
     private var lastState = LedgerViewState()
 
@@ -28,7 +38,7 @@ public final class CodexLedgerStore: @unchecked Sendable {
                       Set(envelope.reports.map(\.id)).count == envelope.reports.count else {
                     throw CocoaError(.fileReadCorruptFile)
                 }
-                lastSignature = try Self.signature(envelope)
+                lastSavedContent = envelope.comparableContent
             } catch {
                 envelope = Envelope()
                 loadError = "本地账本损坏或版本不支持，原文件已保留，自动写入暂停。可从现存日志显式重建并保留损坏文件备份。"
@@ -67,7 +77,7 @@ public final class CodexLedgerStore: @unchecked Sendable {
                     return stateLocked(input: input, now: now, timeZone: timeZone, warning: "无法备份损坏账本，未执行重建：\(error.localizedDescription)")
                 }
             }
-            loadError = nil; envelope = Envelope(); lastSignature = nil; lastInput = input
+            loadError = nil; envelope = Envelope(); lastSavedContent = nil; lastInput = input
             return updateLocked(input: input, now: now, timeZone: timeZone)
         }
     }
@@ -120,28 +130,15 @@ public final class CodexLedgerStore: @unchecked Sendable {
     }
 
     private func persistIfChanged() throws {
-        let signature = try Self.signature(envelope)
-        guard signature != lastSignature else { return }
+        let content = envelope.comparableContent
+        guard content != lastSavedContent else { return }
         let fm = FileManager.default
         try fm.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601; encoder.outputFormatting = [.sortedKeys, .prettyPrinted]
         let data = try encoder.encode(envelope)
         try data.write(to: fileURL, options: .atomic)
         try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
-        lastSignature = signature
-    }
-
-    private static func signature(_ value: Envelope) throws -> Data {
-        let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601
-        let data = try encoder.encode(value)
-        var object = try JSONSerialization.jsonObject(with: data) as! [String: Any]
-        var reports = object["reports"] as? [[String: Any]] ?? []
-        for index in reports.indices {
-            reports[index].removeValue(forKey: "generatedAt")
-            reports[index].removeValue(forKey: "cutoffAt")
-        }
-        object["reports"] = reports
-        return try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+        lastSavedContent = content
     }
 
     private static func validStoredReport(_ value: UsageReportSnapshot) -> Bool {

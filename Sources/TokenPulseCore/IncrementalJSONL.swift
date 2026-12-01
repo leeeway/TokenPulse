@@ -42,16 +42,22 @@ final class IncrementalJSONL<State: Sendable>: @unchecked Sendable {
         let device: UInt64
         let size: UInt64
         let modified: Date
+        let modifiedNanos: Int
+        let changedSeconds: Int
+        let changedNanos: Int
         init(_ url: URL) throws {
-            var a = try FileManager.default.attributesOfItem(atPath: url.path)
-            if a[.type] as? FileAttributeType == .typeSymbolicLink {
-                a = try FileManager.default.attributesOfItem(atPath: url.resolvingSymlinksInPath().path)
+            var metadata = stat()
+            try url.withUnsafeFileSystemRepresentation { path in
+                guard let path, stat(path, &metadata) == 0,
+                      metadata.st_mode & S_IFMT == S_IFREG else { throw CocoaError(.fileReadUnknown) }
             }
-            guard a[.type] as? FileAttributeType == .typeRegular else { throw CocoaError(.fileReadUnknown) }
-            inode = (a[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
-            device = (a[.systemNumber] as? NSNumber)?.uint64Value ?? 0
-            size = (a[.size] as? NSNumber)?.uint64Value ?? 0
-            modified = a[.modificationDate] as? Date ?? .distantPast
+            inode = metadata.st_ino
+            device = UInt64(UInt32(bitPattern: metadata.st_dev))
+            size = UInt64(metadata.st_size)
+            modifiedNanos = metadata.st_mtimespec.tv_nsec
+            modified = Date(timeIntervalSince1970: Double(metadata.st_mtimespec.tv_sec) + Double(modifiedNanos) / 1e9)
+            changedSeconds = metadata.st_ctimespec.tv_sec
+            changedNanos = metadata.st_ctimespec.tv_nsec
         }
         func sameFile(_ other: Self) -> Bool { inode == other.inode && device == other.device }
     }
@@ -114,18 +120,21 @@ final class IncrementalJSONL<State: Sendable>: @unchecked Sendable {
                 if let old = entries[key], stamp.sameFile(old.stamp), stamp.size > old.stamp.size {
                     // A larger file can also have been rewritten in place. Hash the
                     // existing prefix before reusing its cumulative parser state.
-                    try handle.seek(toOffset: 0)
-                    let buffer = UnsafeMutableRawBufferPointer.allocate(byteCount: chunkSize, alignment: 16)
+                    // Use larger reads for verification, where there is no JSON
+                    // decoding or temporary line storage to keep bounded per chunk.
+                    let validationSize = Int(min(old.stamp.size, 768 * 1024))
+                    let buffer = UnsafeMutableRawBufferPointer.allocate(byteCount: validationSize, alignment: 16)
                     defer { buffer.deallocate() }
-                    var remaining = old.stamp.size
-                    while remaining > 0 {
-                        let count = Darwin.read(handle.fileDescriptor, buffer.baseAddress!, Int(min(UInt64(chunkSize), remaining)))
+                    var offset: UInt64 = 0
+                    while offset < old.stamp.size {
+                        let length = Int(min(UInt64(validationSize), old.stamp.size - offset))
+                        let count = pread(handle.fileDescriptor, buffer.baseAddress!, length, off_t(offset))
                         if count < 0 && errno == EINTR { continue }
                         guard count > 0 else { throw CocoaError(.fileReadUnknown) }
                         bytesRead += UInt64(count)
                         maximumReadSize = max(maximumReadSize, count)
                         digest.update(bufferPointer: UnsafeRawBufferPointer(start: buffer.baseAddress, count: count))
-                        remaining -= UInt64(count)
+                        offset += UInt64(count)
                     }
                     if digest.finalize() == old.digest { previous = old }
                     else { digest = SHA256() }

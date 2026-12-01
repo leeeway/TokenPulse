@@ -84,27 +84,31 @@ public struct LedgerUsageTotals: Codable, Sendable, Equatable {
     public var upstreamTokens: Int { inputTokens + cacheWriteTokens + cacheReadTokens }
     public var cacheHitRatio: Double { upstreamTokens > 0 ? Double(cacheReadTokens) / Double(upstreamTokens) : 0 }
     public init() { }
-    static func build(_ items: [TokenUsageEvent]) -> Self {
-        var result = Self()
-        var sessions = Set<String>()
-        var rates: [String: PricingEngine.ModelRate] = [:]
-        for event in items {
-            result.inputTokens += event.inputTokens; result.cacheWriteTokens += event.cacheWriteTokens
-            result.cacheReadTokens += event.cacheReadTokens; result.outputTokens += event.outputTokens
-            result.reasoningTokens += event.reasoningTokens; result.estimatedUSD += event.costUSD
-            let rate: PricingEngine.ModelRate
-            if let cached = rates[event.model] { rate = cached }
-            else {
-                rate = PricingEngine.rate(for: .codex, model: event.model)
-                rates[event.model] = rate
-            }
-            result.inputCostUSD += Double(event.inputTokens) * rate.inputPerMillion / 1e6
-            result.cacheWriteCostUSD += Double(event.cacheWriteTokens) * rate.cacheWritePerMillion / 1e6
-            result.cacheReadCostUSD += Double(event.cacheReadTokens) * rate.cacheReadPerMillion / 1e6
-            result.outputCostUSD += Double(event.outputTokens) * rate.outputPerMillion / 1e6
-            result.cacheSavedUSD += event.savedByCacheUSD; sessions.insert(event.sessionId)
-        }
-        result.sessions = sessions.count; result.events = items.count
+}
+
+private struct LedgerUsageAccumulator {
+    private var totals = LedgerUsageTotals()
+    private var sessions = Set<String>()
+
+    mutating func add(_ event: TokenUsageEvent, rate: PricingEngine.ModelRate) {
+        totals.inputTokens += event.inputTokens
+        totals.cacheWriteTokens += event.cacheWriteTokens
+        totals.cacheReadTokens += event.cacheReadTokens
+        totals.outputTokens += event.outputTokens
+        totals.reasoningTokens += event.reasoningTokens
+        totals.inputCostUSD += Double(event.inputTokens) * rate.inputPerMillion / 1e6
+        totals.cacheWriteCostUSD += Double(event.cacheWriteTokens) * rate.cacheWritePerMillion / 1e6
+        totals.cacheReadCostUSD += Double(event.cacheReadTokens) * rate.cacheReadPerMillion / 1e6
+        totals.outputCostUSD += Double(event.outputTokens) * rate.outputPerMillion / 1e6
+        totals.estimatedUSD += event.costUSD
+        totals.cacheSavedUSD += event.savedByCacheUSD
+        totals.events += 1
+        sessions.insert(event.sessionId)
+    }
+
+    var summary: LedgerUsageTotals {
+        var result = totals
+        result.sessions = sessions.count
         return result
     }
 }
@@ -128,8 +132,8 @@ public struct UsageReportSnapshot: Codable, Sendable, Equatable, Identifiable {
     public let kind: UsageReportKind
     public let startAt: Date
     public let endAt: Date
-    public let cutoffAt: Date
-    public let generatedAt: Date
+    public internal(set) var cutoffAt: Date
+    public internal(set) var generatedAt: Date
     public let timeZoneIdentifier: String
     public let timeZoneOffsetSeconds: Int
     public let totals: LedgerUsageTotals
@@ -265,31 +269,58 @@ public enum CodexLedgerEngine {
                               kind: UsageReportKind, observation: QuotaObservation?, warnings: [String]) -> UsageReportSnapshot {
         let cutoff = min(end, now)
         // Native-source provenance is ensured by the collector, never inferred from provider alone.
-        let events = input.events.filter { $0.hasKnownTimestamp && $0.timestamp >= start && $0.timestamp < cutoff }
-            .sorted { $0.timestamp == $1.timestamp ? $0.id < $1.id : $0.timestamp < $1.timestamp }
-        let groupedModels: [String: [TokenUsageEvent]] = Dictionary(grouping: events, by: { $0.model })
-        var models: [LedgerModelSummary] = []
-        for (model, items) in groupedModels {
-            models.append(LedgerModelSummary(model: model, totals: LedgerUsageTotals.build(items),
-                pricingBasis: PricingEngine.basis(provider: .codex, model: model)))
+        var unknown = 0
+        let events = input.events.filter { event in
+            guard event.hasKnownTimestamp else { unknown += 1; return false }
+            return event.timestamp >= start && event.timestamp < cutoff
+        }.sorted { $0.timestamp == $1.timestamp ? $0.id < $1.id : $0.timestamp < $1.timestamp }
+
+        let dateFormatter = DateFormatter()
+        dateFormatter.locale = Locale(identifier: "en_US_POSIX")
+        dateFormatter.timeZone = timeZone
+        dateFormatter.dateFormat = "yyyy-MM-dd"
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        dateFormatter.calendar = calendar
+        var dayEnd: Date?
+        var dayLabel = ""
+        var total = LedgerUsageAccumulator()
+        var byModel: [String: LedgerUsageAccumulator] = [:]
+        var byDay: [String: LedgerUsageAccumulator] = [:]
+        var rates: [String: PricingEngine.ModelRate] = [:]
+        for event in events {
+            if dayEnd.map({ event.timestamp >= $0 }) ?? true {
+                dayLabel = dateFormatter.string(from: event.timestamp)
+                // A local day can be 23 or 25 hours around a DST transition.
+                dayEnd = calendar.dateInterval(of: .day, for: event.timestamp)?.end
+            }
+            let rate: PricingEngine.ModelRate
+            if let cached = rates[event.model] { rate = cached }
+            else {
+                rate = PricingEngine.rate(for: .codex, model: event.model)
+                rates[event.model] = rate
+            }
+            total.add(event, rate: rate)
+            byModel[event.model, default: LedgerUsageAccumulator()].add(event, rate: rate)
+            byDay[dayLabel, default: LedgerUsageAccumulator()].add(event, rate: rate)
         }
-        models.sort {
+        let models = byModel.map { model, accumulator in
+            LedgerModelSummary(model: model, totals: accumulator.summary,
+                pricingBasis: PricingEngine.basis(provider: .codex, model: model))
+        }.sorted {
             if $0.totals.totalTokens != $1.totals.totalTokens { return $0.totals.totalTokens > $1.totals.totalTokens }
             return $0.model < $1.model
         }
-        let dateFormatter = DateFormatter(); dateFormatter.locale = Locale(identifier: "en_US_POSIX")
-        dateFormatter.timeZone = timeZone; dateFormatter.dateFormat = "yyyy-MM-dd"
-        let days = Dictionary(grouping: events, by: { dateFormatter.string(from: $0.timestamp) }).map { date, items in
-            LedgerDailySummary(dateLabel: date, totals: .build(items))
+        let days = byDay.map { date, accumulator in
+            LedgerDailySummary(dateLabel: date, totals: accumulator.summary)
         }.sorted { $0.dateLabel < $1.dateLabel }
-        let unknown = input.events.filter { !$0.hasKnownTimestamp }.count
         var notes = warnings
         if unknown > 0 { notes.append("\(unknown) 条记录时间未知，已排除，不使用文件修改时间确定周期归属。") }
         notes.append("仅覆盖本机可读取的原生 Codex 日志，包含自动审批模型；不能视为账户完整账单或套餐固定美元额度。")
         return UsageReportSnapshot(id: kind == .weekly ? weeklyID(end) : "codex-custom-\(Int(start.timeIntervalSince1970))-\(Int(end.timeIntervalSince1970))",
             kind: kind, startAt: start, endAt: end, cutoffAt: cutoff, generatedAt: now,
             timeZoneIdentifier: timeZone.identifier, timeZoneOffsetSeconds: timeZone.secondsFromGMT(for: now),
-            totals: .build(events), models: models, days: days, quotaUsedPercent: observation?.usedPercent,
+            totals: total.summary, models: models, days: days, quotaUsedPercent: observation?.usedPercent,
             quotaRecordedAt: observation?.observedAt, nextResetAt: observation?.resetsAt, planType: observation?.planType,
             cycleStartInferred: kind == .weekly, pricingVersion: PricingEngine.catalogVersion,
             unknownTimestampEvents: unknown, warnings: Array(Set(notes)).sorted(), archived: false)

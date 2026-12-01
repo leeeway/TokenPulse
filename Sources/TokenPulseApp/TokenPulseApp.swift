@@ -53,21 +53,23 @@ struct AntigravityQuotaDetails: View {
         VStack(alignment: .leading, spacing: 8) {
             if let display {
                 let snapshot = display.snapshot
-                Text("CLI 账号标记 \(snapshot.account ?? "未知") · 同步于 \(snapshot.recordedAt.formatted(date: .omitted, time: .shortened))")
+                let synced = snapshot.recordedAt.formatted(date: display.isStale ? .abbreviated : .omitted, time: .shortened)
+                Text("CLI 账号标记 \(snapshot.account ?? "未知") · \(display.isStale ? "上次同步" : "同步于") \(synced)")
                     .foregroundStyle(.secondary)
                 if snapshot.rows.isEmpty {
                     Text("CLI 暂未返回可用配额。").foregroundStyle(.secondary)
                 }
                 ForEach(snapshot.rows, id: \.bucket) { row in
-                    let indicator = QuotaIndicator(usedPercent: 100 - row.remainingPercent, expired: !display.current.contains(row))
+                    let indicator = QuotaIndicator(usedPercent: 100 - row.remainingPercent, expired: !display.available.contains(row))
+                    let color = display.isStale ? Color.secondary : indicator.color
                     HStack(alignment: .top) {
-                        indicator.dot.padding(.top, 4)
+                        Circle().fill(color).frame(width: 6, height: 6).padding(.top, 4).accessibilityHidden(true)
                         Text(row.label)
                         Spacer(minLength: 8)
                         VStack(alignment: .trailing, spacing: 2) {
                             Text(indicator.percentText.map { "剩余 \($0)" } ?? indicator.status)
                                 .fontWeight(.semibold)
-                                .foregroundStyle(indicator.color)
+                                .foregroundStyle(color)
                             Text("重置 \(row.resetsAt.formatted(date: .abbreviated, time: .shortened))")
                                 .foregroundStyle(.secondary)
                         }
@@ -122,13 +124,15 @@ struct DashboardPopoverView: View {
             AntigravityQuotaDetails(display: viewModel.antigravityDisplay)
                 .padding(.top, 6)
         } label: {
-            let active = viewModel.antigravityDisplay?.current ?? []
+            let display = viewModel.antigravityDisplay
+            let active = display?.available ?? []
+            let historical = display.map { $0.isStale || $0.available.count < $0.snapshot.rows.count } ?? false
             let indicator = QuotaIndicator(usedPercent: active.map(\.remainingPercent).min().map { 100 - $0 }, expired: active.isEmpty)
             HStack {
                 Text("Antigravity CLI 配额").fontWeight(.semibold)
                 Spacer()
-                Text(indicator.percentText.map { "最低剩余 \($0)" } ?? indicator.status)
-                    .foregroundStyle(indicator.color)
+                Text(indicator.percentText.map { "\(historical ? "上次同步" : "最低剩余") \($0)" } ?? indicator.status)
+                    .foregroundStyle(historical ? Color.secondary : indicator.color)
             }
             .font(.system(size: 11))
         }

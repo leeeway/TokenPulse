@@ -104,7 +104,7 @@ struct IncrementalJSONLTests {
     @Test func interiorRewriteBeforeAppendInvalidatesTheCachedPrefix() throws {
         let directory = try TailDirectory(); defer { directory.remove() }
         let file = directory.url.appendingPathComponent("active.jsonl")
-        let margin = String(repeating: "x", count: 300) + "\n"
+        let margin = String(repeating: "x", count: 1024 * 1024 + 17) + "\n"
         try Data((margin + "old\n" + margin).utf8).write(to: file)
         let cache = IncrementalJSONL<[String]>()
         func read() -> [String] {
@@ -123,6 +123,32 @@ struct IncrementalJSONLTests {
         #expect(result[1] == "new")
         #expect(result.last == "tail" && result.count == 4)
         #expect(read() == result)
+    }
+
+    @Test func inPlaceRewriteWithRestoredModificationTimeInvalidatesTheCache() throws {
+        let directory = try TailDirectory(); defer { directory.remove() }
+        let file = directory.url.appendingPathComponent("rewrite.jsonl")
+        let manager = FileManager.default
+        let modified = Date(timeIntervalSince1970: 1_700_000_000)
+        try Data("old\n".utf8).write(to: file)
+        try manager.setAttributes([.modificationDate: modified], ofItemAtPath: file.path)
+        let cache = IncrementalJSONL<String>()
+        func read() -> String {
+            cache.read(at: file, initial: "") { text, line, _, _ in
+                text = String(decoding: line, as: UTF8.self)
+            }.state
+        }
+        #expect(read() == "old")
+        cache.retainOnly([file.path], probingRecentFiles: 1)
+        #expect(!cache.hasProbedChanges())
+
+        let writer = try FileHandle(forWritingTo: file)
+        try writer.write(contentsOf: Data("new\n".utf8))
+        try writer.close()
+        try manager.setAttributes([.modificationDate: modified], ofItemAtPath: file.path)
+
+        #expect(cache.hasProbedChanges())
+        #expect(read() == "new")
     }
 
     @Test func truncateReplaceRewriteAndDeleteInvalidateTheTailState() throws {
