@@ -7,9 +7,9 @@ struct AntigravityOverlayPlacement {
     private static let toolbarLeftReserved: CGFloat = 240
     private static let toolbarRightReserved: CGFloat = 165
 
-    static func frame(window: CGRect, composer: CGRect?, screen: CGRect, size: CGSize, capsuleHeight: CGFloat) -> CGRect {
+    static func frame(window: CGRect, composer: CGRect?, screen: CGRect, size: CGSize,
+                      capsuleHeight: CGFloat, expanded: Bool = false) -> CGRect {
         let gap: CGFloat = 8
-        let isExpanded = size.height > capsuleHeight + 1
         let x: CGFloat
         let base: CGFloat
 
@@ -18,7 +18,7 @@ struct AntigravityOverlayPlacement {
             let rightSafe = composer.maxX - toolbarRightReserved
             let availableToolbarWidth = rightSafe - leftSafe
 
-            if !isExpanded, availableToolbarWidth >= size.width {
+            if !expanded, availableToolbarWidth >= size.width {
                 // Center the compact pill inside the free gap of the composer's bottom toolbar.
                 x = leftSafe + (availableToolbarWidth - size.width) / 2
                 if composer.height >= 64 {
@@ -39,7 +39,7 @@ struct AntigravityOverlayPlacement {
             let preferredX = window.midX + 145 - size.width / 2
             let maxSafeX = window.maxX - 240 - size.width
             x = max(window.minX + toolbarLeftReserved, min(preferredX, maxSafeX))
-            base = isExpanded ? (window.minY + 112) : (window.minY + 30)
+            base = expanded ? (window.minY + 112) : (window.minY + 30)
         }
 
         let clampedX = min(max(x, screen.minX + gap), max(screen.minX + gap, screen.maxX - gap - size.width))

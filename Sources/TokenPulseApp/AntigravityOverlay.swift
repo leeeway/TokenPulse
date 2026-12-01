@@ -6,7 +6,7 @@ import TokenPulseCore
 @MainActor
 final class AntigravityOverlayController {
     private static let bundleIdentifier = "com.google.antigravity"
-    private let state = AntigravityOverlayState()
+    private var state = AntigravityOverlayState()
     private let visibilityChanged: (Bool) -> Void
     private let disable: () -> Void
     private var activationObserver: NSObjectProtocol?
@@ -147,8 +147,14 @@ final class AntigravityOverlayController {
         let hosting = AntigravityOverlayHostingView(rootView: content)
         let panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
                             backing: .buffered, defer: false)
+        // Keep SwiftUI's intrinsic size from resizing the window around its
+        // old top edge. The controller sets the size and origin together.
+        let container = NSView()
+        hosting.frame = container.bounds
+        hosting.autoresizingMask = [.width, .height]
+        container.addSubview(hosting)
         panel.title = "TokenPulse Antigravity 输入框状态条"
-        panel.contentView = hosting
+        panel.contentView = container
         panel.level = .floating
         panel.isFloatingPanel = true
         panel.becomesKeyOnlyIfNeeded = true
@@ -180,6 +186,7 @@ final class AntigravityOverlayController {
         }
         makePanelIfNeeded()
         guard let panel, let hosting else { return }
+        if hosting.rootView.state != state { hosting.rootView.state = state }
         if panel.hasShadow != state.expanded { panel.hasShadow = state.expanded }
         hosting.layoutSubtreeIfNeeded()
         let fitting = hosting.fittingSize
@@ -187,7 +194,8 @@ final class AntigravityOverlayController {
         let height = state.expanded ? max(AntigravityOverlayView.capsuleHeight, ceil(fitting.height)) : AntigravityOverlayView.capsuleHeight
         let frame = AntigravityOverlayPlacement.frame(window: window, composer: composer, screen: screen.visibleFrame,
                                                        size: CGSize(width: width, height: height),
-                                                       capsuleHeight: AntigravityOverlayView.capsuleHeight)
+                                                       capsuleHeight: AntigravityOverlayView.capsuleHeight,
+                                                       expanded: state.expanded)
         if panel.frame != frame { panel.setFrame(frame, display: true) }
         if !panel.isVisible { panel.orderFrontRegardless() }
         if !isVisible {
@@ -206,11 +214,10 @@ private final class AntigravityOverlayHostingView: NSHostingView<AntigravityOver
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
-@MainActor
-final class AntigravityOverlayState: ObservableObject {
-    @Published var display: AppViewModel.AntigravityDisplay?
-    @Published var tokensPerSecond: Double = 0
-    @Published var expanded = false
+struct AntigravityOverlayState: Equatable {
+    var display: AppViewModel.AntigravityDisplay?
+    var tokensPerSecond: Double = 0
+    var expanded = false
 }
 
 struct AntigravityOverlayView: View {
@@ -219,7 +226,7 @@ struct AntigravityOverlayView: View {
     private static let lavenderAccent = Color(red: 0.48, green: 0.43, blue: 0.96)
     private static let speedBlue = Color(red: 0.14, green: 0.45, blue: 0.72)
 
-    @ObservedObject var state: AntigravityOverlayState
+    var state: AntigravityOverlayState
     let toggleDetails: () -> Void
     let disable: () -> Void
 

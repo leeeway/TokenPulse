@@ -1,4 +1,5 @@
-import Foundation
+import AppKit
+import SwiftUI
 import Testing
 import TokenPulseCore
 @testable import TokenPulseApp
@@ -11,7 +12,8 @@ struct AntigravityOverlayTests {
         let compact = AntigravityOverlayPlacement.frame(window: window, composer: composer, screen: screen,
                                                         size: CGSize(width: 220, height: 26), capsuleHeight: 26)
         let expanded = AntigravityOverlayPlacement.frame(window: window, composer: composer, screen: screen,
-                                                         size: CGSize(width: 276, height: 210), capsuleHeight: 26)
+                                                         size: CGSize(width: 276, height: 210), capsuleHeight: 26,
+                                                         expanded: true)
         // Compact pill sits inside the free gap of the bottom toolbar (clear of left model picker and right buttons).
         #expect(compact.minY == composer.minY + 15)
         #expect(compact.minX >= composer.minX + 240)
@@ -20,6 +22,12 @@ struct AntigravityOverlayTests {
         #expect(expanded.minY == composer.maxY + 8)
         #expect(expanded.maxX == composer.maxX)
         #expect(!expanded.intersects(composer))
+        // The first layout after a click must use the expanded anchor even
+        // if the hosting view still reports the collapsed height.
+        let firstExpanded = AntigravityOverlayPlacement.frame(window: window, composer: composer, screen: screen,
+                                                             size: CGSize(width: 276, height: 26), capsuleHeight: 26,
+                                                             expanded: true)
+        #expect(firstExpanded.origin == expanded.origin)
 
         // Narrow composer (< 240 + width + 165): compact pill also floats cleanly above composer instead of overlapping model picker.
         let narrowComposer = CGRect(x: -900, y: 155, width: 420, height: 100)
@@ -41,6 +49,11 @@ struct AntigravityOverlayTests {
         #expect(fallback.minX >= window.minX + 240)
         #expect(fallback.maxX <= window.maxX - 240)
         #expect(window.contains(fallback))
+        let expandedFallback = AntigravityOverlayPlacement.frame(window: window, composer: nil, screen: screen,
+                                                                 size: CGSize(width: 276, height: 210), capsuleHeight: 26,
+                                                                 expanded: true)
+        #expect(expandedFallback.minY > fallback.maxY)
+        #expect(window.contains(expandedFallback))
         #expect(AntigravityWindowLocator.appKitRect(CGRect(x: -100, y: -80, width: 500, height: 250), desktopTop: 900).minY == 730)
     }
 
@@ -48,6 +61,32 @@ struct AntigravityOverlayTests {
         #expect(AntigravityOverlayView.formatSpeed(0) == "0.0 tok/s")
         #expect(AntigravityOverlayView.formatSpeed(204.94) == "204.9 tok/s")
         #expect(AntigravityOverlayView.formatSpeed(1540) == "1.5k tok/s")
+    }
+
+    @Test @MainActor func expandedContentMeasuresBeforeThePanelMoves() {
+        _ = NSApplication.shared
+        let hosting = NSHostingView(rootView: AntigravityOverlayView(
+            state: AntigravityOverlayState(), toggleDetails: {}, disable: {}
+        ))
+        let frame = CGRect(x: 100, y: 100, width: 204, height: AntigravityOverlayView.capsuleHeight)
+        let panel = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
+                            backing: .buffered, defer: false)
+        let container = NSView(frame: CGRect(origin: .zero, size: frame.size))
+        hosting.frame = container.bounds
+        hosting.autoresizingMask = [.width, .height]
+        container.addSubview(hosting)
+        panel.contentView = container
+        defer { panel.close() }
+
+        #expect(hosting.fittingSize.height == frame.height)
+        hosting.rootView.state.expanded = true
+        hosting.layoutSubtreeIfNeeded()
+        #expect(hosting.fittingSize.height > frame.height)
+        #expect(panel.frame == frame)
+
+        hosting.rootView.state.expanded = false
+        hosting.layoutSubtreeIfNeeded()
+        #expect(hosting.fittingSize.height == frame.height)
     }
 
     @Test @MainActor func summarizesEachWindowWhileExcludingExpiredRows() throws {
