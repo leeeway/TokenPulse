@@ -119,7 +119,8 @@ struct AntigravityOverlayTests {
         try await verifyQuotaUpdates(throughFileEvents: true)
     }
 
-    @Test @MainActor func expandedDetailsRecoverRepeatedlyFromLocalSnapshots() async throws {
+    @Test(arguments: [true, false])
+    @MainActor func expandedDetailsRecoverRepeatedlyFromLocalSnapshots(watchFileEvents: Bool) async throws {
         let folder = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
             .appendingPathComponent(".build/TokenPulse-quota-recovery-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -138,8 +139,30 @@ struct AntigravityOverlayTests {
             return try #require(AntigravityQuota.parseStatusLine(payload, now: now))
         }
 
+        func save(_ quota: AntigravityQuota) throws {
+            if watchFileEvents {
+                try quota.save(to: location)
+                return
+            }
+            // Publish a new file with the same size and mtime so the probe
+            // cannot infer a replacement from either of those attributes.
+            let manager = FileManager.default
+            let replacement = folder.appendingPathComponent("replacement.json")
+            try quota.save(to: replacement)
+            try manager.setAttributes([.modificationDate: now], ofItemAtPath: replacement.path)
+            if manager.fileExists(atPath: location.path) {
+                let previous = try manager.attributesOfItem(atPath: location.path)
+                let next = try manager.attributesOfItem(atPath: replacement.path)
+                try #require(previous[.size] as? NSNumber == next[.size] as? NSNumber)
+                try #require(previous[.modificationDate] as? Date == next[.modificationDate] as? Date)
+                _ = try manager.replaceItemAt(location, withItemAt: replacement, options: .usingNewMetadataOnly)
+            } else {
+                try manager.moveItem(at: replacement, to: location)
+            }
+        }
+
         let expired = try snapshot(fiveHours: 0.37, weekly: 0.82, resetsAt: now.addingTimeInterval(-120))
-        try expired.save(to: location)
+        try save(expired)
         _ = NSApplication.shared
         let hosting = NSHostingView(rootView: AntigravityOverlayView(
             state: AntigravityOverlayState(expanded: true), toggleDetails: {}, disable: {}
@@ -148,7 +171,9 @@ struct AntigravityOverlayTests {
                             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.contentView = hosting
         defer { panel.close() }
-        let monitor = AntigravityQuotaMonitor(location: location, clock: { now }) {
+        let monitor = AntigravityQuotaMonitor(location: location, clock: { now },
+                                             watchFileEvents: watchFileEvents,
+                                             probeInterval: watchFileEvents ? nil : .milliseconds(120)) {
             hosting.rootView.state.display = $0
         }
         defer { monitor.stop() }
@@ -172,13 +197,13 @@ struct AntigravityOverlayTests {
             let offset = Double(round) * 60
             let fiveHours = 81 + round
             let weekly = 61 + round
-            try expired.save(to: location)
+            if round > 0 { try save(expired) }
             let pending = try await waitForDisplay(expired)
             #expect(pending.available.isEmpty)
 
             let fresh = try snapshot(fiveHours: Double(fiveHours) / 100, weekly: Double(weekly) / 100,
                                      resetsAt: now.addingTimeInterval(18_000 + offset))
-            try fresh.save(to: location)
+            try save(fresh)
             let recovered = try await waitForDisplay(fresh)
             #expect(recovered.minimumRemaining(for: .fiveHours) == .ample(Double(fiveHours)))
             #expect(recovered.minimumRemaining(for: .weekly) == .ample(Double(weekly)))
@@ -203,7 +228,7 @@ struct AntigravityOverlayTests {
         """.utf8)
         let quota = try #require(AntigravityQuota.parseStatusLine(fixture, now: now))
         var events: [AppViewModel.AntigravityDisplay?] = []
-        let monitor = AntigravityQuotaMonitor(location: location, clock: { now }) { events.append($0) }
+        let monitor = AntigravityQuotaMonitor(location: location, clock: { now }, probeInterval: nil) { events.append($0) }
         defer { monitor.stop() }
         for _ in 0..<40 where events.isEmpty { try await Task.sleep(for: .milliseconds(25)) }
         if !throughFileEvents {
