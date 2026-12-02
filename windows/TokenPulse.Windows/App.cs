@@ -14,6 +14,7 @@ internal sealed class App : Application
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(4) };
     private readonly DispatcherTimer resetTimer = new();
     private readonly DispatcherTimer antigravityDetailTimer = new() { Interval = TimeSpan.FromSeconds(2) };
+    private readonly AntigravityQuota.SnapshotReader antigravityDetailReader = new();
     private DateTimeOffset? scheduledReset;
     private IReadOnlyList<QuotaObservation> quotas = [];
     private bool hasUnverifiedQuota;
@@ -210,7 +211,9 @@ internal sealed class App : Application
         readingAntigravityQuota = true;
         try
         {
-            var quota = await Task.Run(() => AntigravityQuota.Load());
+            var probe = antigravityDetailTimer.IsEnabled;
+            var quota = await Task.Run(() => probe ? antigravityDetailReader.Read() : AntigravityQuota.Load());
+            // Reevaluate expiry even when the reader reused the same snapshot.
             if (!stopping.IsCancellationRequested) PublishAntigravity(settings.EnableAntigravity ? quota : null);
         }
         finally { readingAntigravityQuota = false; }

@@ -1,13 +1,9 @@
-using Microsoft.Win32.SafeHandles;
-using System.Runtime.InteropServices;
-
 namespace TokenPulse.Core;
 
 /// <summary>Serial, read-only scans over finite snapshots of log files.</summary>
 public sealed class LogScanner
 {
-    private readonly record struct FileIdentity(ulong Volume, ulong Low, ulong High);
-    private sealed record Cached(FileIdentity Identity, DateTime Mtime, long Size, ParsedLog Log, IncrementalLog? Prefix);
+    private sealed record Cached(WindowsFileMetadata.Identity Identity, DateTime Mtime, long Size, ParsedLog Log, IncrementalLog? Prefix);
     private readonly Dictionary<(string Provider, string Path), Cached> cache = new();
     private readonly object sync = new();
 
@@ -62,7 +58,7 @@ public sealed class LogScanner
                             var size = before.Length;
                             using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
                             var snapshotSize = stream.Length;
-                            var identity = GetIdentity(stream.SafeFileHandle);
+                            var identity = WindowsFileMetadata.GetIdentity(stream.SafeFileHandle);
                             cache.TryGetValue(key, out var entry);
                             ParsedLog parsed;
                             if (identity is { } known && entry?.Identity == known
@@ -138,28 +134,6 @@ public sealed class LogScanner
             };
         }
     }
-
-    private static FileIdentity? GetIdentity(SafeFileHandle file)
-    {
-        const int fileIdInfo = 18;
-        if (!OperatingSystem.IsWindows()
-            || !GetFileInformationByHandleEx(file, fileIdInfo, out var info, (uint)Marshal.SizeOf<NativeFileId>())
-            || (info.Low == 0 && info.High == 0)) return null;
-        return new(info.Volume, info.Low, info.High);
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct NativeFileId
-    {
-        public ulong Volume;
-        public ulong Low;
-        public ulong High;
-    }
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int informationClass,
-        out NativeFileId information, uint size);
 
     private static bool IsFileError(Exception ex) => ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or System.Security.SecurityException;
     private static IEnumerable<string> Walk(string root, string provider, List<string> errors, CancellationToken cancellationToken)

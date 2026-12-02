@@ -106,6 +106,41 @@ await Test("Antigravity empty callbacks preserve balances and account switches s
     finally { directory.Delete(recursive: true); }
 }));
 
+await Test("Antigravity snapshot probe reuses decoding and detects a same-size same-time replacement", () => Sync(() =>
+{
+    using var folder = new TestDirectory();
+    var path = Path.Combine(folder.Path, "antigravity-quota.json");
+    var replacement = path + ".replacement";
+    var observed = now.ToUnixTimeSeconds();
+    var writerTimestamp = now.AddMinutes(-1).UtcDateTime;
+    AntigravityQuota Snapshot(int balance, int resetMinutes) =>
+        new(1, observed, "abcd1234", [new("gemini-5h", balance, observed + resetMinutes * 60)]);
+
+    Snapshot(37, 5).Save(path);
+    File.SetLastWriteTimeUtc(path, writerTimestamp);
+    var reader = new AntigravityQuota.SnapshotReader(path);
+    var first = reader.Read() ?? throw new Exception("Initial quota snapshot was unavailable");
+    Equal(37d, first.Rows.Single().RemainingPercent);
+    if (OperatingSystem.IsWindows())
+        Check(ReferenceEquals(first, reader.Read()), "unchanged file should reuse the decoded snapshot");
+
+    Snapshot(92, 6).Save(replacement);
+    File.SetLastWriteTimeUtc(replacement, writerTimestamp);
+    var size = new FileInfo(path).Length;
+    File.Move(replacement, path, overwrite: true);
+    Equal(size, new FileInfo(path).Length);
+    Equal(writerTimestamp, File.GetLastWriteTimeUtc(path));
+    var next = reader.Read() ?? throw new Exception("Replacement quota snapshot was unavailable");
+    Equal(92d, next.Rows.Single().RemainingPercent);
+    Equal(now.AddMinutes(6), next.Rows.Single().ResetsAt);
+    Check(!next.IsCurrent(next.Rows.Single(), now.AddMinutes(6)), "cached snapshot still follows the clock");
+
+    File.Delete(path);
+    Check(reader.Read() is null, "removed snapshot clears the cache");
+    Snapshot(98, 7).Save(path);
+    Equal(98d, (reader.Read() ?? throw new Exception("Recreated snapshot was unavailable")).Rows.Single().RemainingPercent);
+}));
+
 await Test("Claude Swift fixture: counters, costs and cache savings", () => Sync(() =>
 {
     var result = Parse(Providers.Claude, Fixture("claude"));

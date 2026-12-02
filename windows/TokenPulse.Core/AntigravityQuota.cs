@@ -27,6 +27,7 @@ public sealed record AntigravityQuota(int Version, long ObservedAt, string? Acco
     public const int MaxPayloadBytes = 128 * 1024;
     private const int MaxRows = 16;
     private const long MaxEpoch = 253402300799;
+    private const FileShare SnapshotShare = FileShare.ReadWrite | FileShare.Delete;
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web) { IgnoreReadOnlyProperties = true };
 
     public static string Location => Path.Combine(
@@ -73,7 +74,16 @@ public sealed record AntigravityQuota(int Version, long ObservedAt, string? Acco
     {
         try
         {
-            using var stream = new FileStream(path ?? Location, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var stream = new FileStream(path ?? Location, FileMode.Open, FileAccess.Read, SnapshotShare);
+            return Decode(stream);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    private static AntigravityQuota? Decode(FileStream stream)
+    {
+        try
+        {
             if (stream.Length > MaxPayloadBytes) return null;
             var snapshot = JsonSerializer.Deserialize<AntigravityQuota>(stream, JsonOptions);
             return snapshot is { Version: 1, ObservedAt: >= 1 and <= MaxEpoch, Rows.Length: <= MaxRows }
@@ -81,7 +91,41 @@ public sealed record AntigravityQuota(int Version, long ObservedAt, string? Acco
                 && snapshot.Rows.All(r => r is { Bucket: not null, RemainingPercent: >= 0 and <= 100, ResetAt: >= 1 and <= MaxEpoch } && ValidBucket(r.Bucket))
                 && snapshot.Rows.DistinctBy(r => r.Bucket).Count() == snapshot.Rows.Length ? snapshot : null;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { return null; }
+        catch (JsonException) { return null; }
+    }
+
+    /// <summary>Serial refreshes of one snapshot, reusing the decoded value while file metadata is unchanged.</summary>
+    public sealed class SnapshotReader(string? path = null)
+    {
+        private readonly record struct Stamp(WindowsFileMetadata.Identity Identity, WindowsFileMetadata.Times Times, long Size);
+        private Stamp? previous;
+        private AntigravityQuota? cached;
+
+        public AntigravityQuota? Read()
+        {
+            try
+            {
+                // Probe and decode from the same open file so an atomic
+                // replacement cannot associate an old snapshot with a new ID.
+                using var handle = File.OpenHandle(path ?? Location, FileMode.Open, FileAccess.Read, SnapshotShare);
+                var identity = WindowsFileMetadata.GetIdentity(handle);
+                var times = WindowsFileMetadata.GetTimes(handle);
+                Stamp? current = identity is { } id && times is { } timestamps
+                    ? new Stamp(id, timestamps, RandomAccess.GetLength(handle)) : null;
+                if (current.HasValue && current == previous) return cached;
+
+                using var stream = new FileStream(handle, FileAccess.Read);
+                cached = Decode(stream);
+                previous = current;
+                return cached;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                previous = null;
+                cached = null;
+                return null;
+            }
+        }
     }
 
     public void Save(string? path = null)
