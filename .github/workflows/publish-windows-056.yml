@@ -1,0 +1,40 @@
+name: Upload Windows 0.5.6 release archive
+
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  upload:
+    if: github.ref == 'refs/heads/main' && github.repository == 'leeeway/TokenPulse'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      GH_REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Verify the source CI run
+        run: |
+          gh run view 46793166942 --json headSha,conclusion \
+            | jq -e '.headSha == "9e38639fb73d61d757cb6891bef2924b64e90483" and .conclusion == "success"'
+      - uses: actions/download-artifact@v4
+        with:
+          name: TokenPulse-Windows-x64
+          run-id: 46793166942
+          github-token: ${{ github.token }}
+      - name: Upload the verified archive to the draft
+        run: |
+          set -eu
+          tag=windows-v0.5.6
+          file=TokenPulse-Windows-x64.zip
+          digest=cc62dd86ec94df9402211d94ec77d27d6d6c80a24c0982b640d5b778bc4cbb04
+          printf '%s  %s\n' "$digest" "$file" | sha256sum --check
+          gh release view "$tag" --json isDraft,targetCommitish \
+            | jq -e '.isDraft and .targetCommitish == "9e38639fb73d61d757cb6891bef2924b64e90483"'
+          gh release upload "$tag" "$file"
+          gh release view "$tag" --json assets \
+            | jq -e --arg name "$file" --arg digest "sha256:$digest" \
+                '.assets | any(.name == $name and .digest == $digest and .state == "uploaded")'
