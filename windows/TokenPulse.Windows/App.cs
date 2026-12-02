@@ -13,6 +13,7 @@ internal sealed class App : Application
     private readonly CancellationTokenSource stopping = new();
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(4) };
     private readonly DispatcherTimer resetTimer = new();
+    private readonly DispatcherTimer antigravityDetailTimer = new() { Interval = TimeSpan.FromSeconds(2) };
     private DateTimeOffset? scheduledReset;
     private IReadOnlyList<QuotaObservation> quotas = [];
     private bool hasUnverifiedQuota;
@@ -128,6 +129,7 @@ internal sealed class App : Application
             if (deadline is { } due && now >= due && lastRefreshStartedAt < due)
                 await RefreshAsync(queueIfBusy: true);
         };
+        antigravityDetailTimer.Tick += async (_, _) => await RefreshAntigravityAsync();
         timer.Tick += async (_, _) => await RefreshAsync();
         timer.Start();
         if (!e.Args.Contains("--background")) dashboard.OpenNearTray();
@@ -139,7 +141,8 @@ internal sealed class App : Application
         var now = DateTimeOffset.UtcNow;
         UpdateQuotaTime(now);
         ledgerWindow?.AdvanceQuotaClock(now);
-        _ = RefreshAntigravityAsync();
+        // The open detail window refreshes its snapshot on its own schedule.
+        if (!antigravityDetailTimer.IsEnabled) _ = RefreshAntigravityAsync();
         if (refreshing)
         {
             quotaRefreshPending |= queueIfBusy;
@@ -345,13 +348,21 @@ internal sealed class App : Application
         if (antigravityWindow is null)
         {
             antigravityWindow = new AntigravityQuotaWindow(OpenDashboard);
-            antigravityWindow.Closed += (_, _) => antigravityWindow = null;
+            antigravityWindow.Closed += (_, _) =>
+            {
+                antigravityDetailTimer.Stop();
+                antigravityWindow = null;
+            };
         }
         var now = DateTimeOffset.UtcNow;
         var quota = antigravityQuota;
         antigravityWindow.UpdateQuota(quota, quota?.Rows.Where(row => quota.IsCurrent(row, now)).ToArray() ?? []);
         antigravityWindow.OpenNearTray();
-        _ = RefreshAntigravityAsync();
+        if (antigravityWindow?.IsVisible == true)
+        {
+            antigravityDetailTimer.Start();
+            _ = RefreshAntigravityAsync();
+        }
     }
 
     private async Task RenderAsync()
@@ -438,6 +449,7 @@ internal sealed class App : Application
                 ScheduleQuotaReset(DateTimeOffset.UtcNow);
             }
             settings = candidate; settingsWarning = null;
+            if (!candidate.EnableAntigravity) antigravityWindow?.Close();
             pendingLedgerRefresh = null;
             ledger?.Suspend(candidate.EnableCodex);
             ledgerWindow?.Refresh();
@@ -456,7 +468,7 @@ internal sealed class App : Application
     }
     protected override void OnExit(ExitEventArgs e)
     {
-        timer.Stop(); resetTimer.Stop(); stopping.Cancel();
+        timer.Stop(); resetTimer.Stop(); antigravityDetailTimer.Stop(); stopping.Cancel();
         if (dashboard is not null) { dashboard.AllowClose = true; dashboard.Close(); }
         ledgerWindow?.Close();
         antigravityWindow?.Close();
