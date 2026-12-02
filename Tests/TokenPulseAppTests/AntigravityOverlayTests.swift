@@ -119,6 +119,74 @@ struct AntigravityOverlayTests {
         try await verifyQuotaUpdates(throughFileEvents: true)
     }
 
+    @Test @MainActor func expandedDetailsRecoverRepeatedlyFromLocalSnapshots() async throws {
+        let folder = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            .appendingPathComponent(".build/TokenPulse-quota-recovery-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let location = folder.appendingPathComponent("antigravity-quota.json")
+        let now = Date(timeIntervalSince1970: 1_796_000_000)
+        let formatter = ISO8601DateFormatter()
+
+        func snapshot(fiveHours: Double, weekly: Double, resetsAt: Date) throws -> AntigravityQuota {
+            let payload = Data("""
+            {"product":"antigravity","email":"qa@example.invalid","quota":{
+                "gemini-5h":{"remaining_fraction":\(fiveHours),"reset_time":"\(formatter.string(from: resetsAt))"},
+                "gemini-weekly":{"remaining_fraction":\(weekly),"reset_time":"\(formatter.string(from: resetsAt.addingTimeInterval(60)))"}
+            }}
+            """.utf8)
+            return try #require(AntigravityQuota.parseStatusLine(payload, now: now))
+        }
+
+        let expired = try snapshot(fiveHours: 0.37, weekly: 0.82, resetsAt: now.addingTimeInterval(-120))
+        try expired.save(to: location)
+        _ = NSApplication.shared
+        let hosting = NSHostingView(rootView: AntigravityOverlayView(
+            state: AntigravityOverlayState(expanded: true), toggleDetails: {}, disable: {}
+        ))
+        let panel = NSPanel(contentRect: CGRect(x: 0, y: 0, width: AntigravityOverlayView.expandedWidth, height: 230),
+                            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.contentView = hosting
+        defer { panel.close() }
+        let monitor = AntigravityQuotaMonitor(location: location, clock: { now }) {
+            hosting.rootView.state.display = $0
+        }
+        defer { monitor.stop() }
+
+        func waitForDisplay(_ quota: AntigravityQuota) async throws -> AppViewModel.AntigravityDisplay {
+            let clock = ContinuousClock()
+            let deadline = clock.now + .seconds(8)
+            while hosting.rootView.state.display?.snapshot != quota, clock.now < deadline {
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            let display = try #require(hosting.rootView.state.display)
+            try #require(display.snapshot == quota)
+            hosting.layoutSubtreeIfNeeded()
+            #expect(hosting.rootView.state.expanded)
+            #expect(hosting.fittingSize.height > AntigravityOverlayView.capsuleHeight)
+            return display
+        }
+
+        // Keep the view and monitor alive across each expired-to-current transition.
+        for round in 0..<3 {
+            let offset = Double(round) * 60
+            let fiveHours = 81 + round
+            let weekly = 61 + round
+            try expired.save(to: location)
+            let pending = try await waitForDisplay(expired)
+            #expect(pending.available.isEmpty)
+
+            let fresh = try snapshot(fiveHours: Double(fiveHours) / 100, weekly: Double(weekly) / 100,
+                                     resetsAt: now.addingTimeInterval(18_000 + offset))
+            try fresh.save(to: location)
+            let recovered = try await waitForDisplay(fresh)
+            #expect(recovered.minimumRemaining(for: .fiveHours) == .ample(Double(fiveHours)))
+            #expect(recovered.minimumRemaining(for: .weekly) == .ample(Double(weekly)))
+            #expect(recovered.available.map(\.resetsAt) == fresh.rows.map(\.resetsAt))
+            #expect(recovered.available.map(\.resetsAt) != expired.rows.map(\.resetsAt))
+        }
+    }
+
     @Test @MainActor func repeatedQuotaReadsPublishOnlyChanges() async throws {
         try await verifyQuotaUpdates(throughFileEvents: false)
     }
