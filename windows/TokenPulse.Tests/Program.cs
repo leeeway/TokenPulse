@@ -66,6 +66,46 @@ await Test("Antigravity official status line: validated pools, expiry and privat
     finally { directory.Delete(recursive: true); }
 }));
 
+await Test("Antigravity empty callbacks preserve balances and account switches stay isolated", () => Sync(() =>
+{
+    var observed = DateTimeOffset.Parse("2026-11-30T10:00:00Z");
+    const string rows = """ "quota":{"gemini-weekly":{"remaining_fraction":0.2,"reset_time":"2026-12-02T10:00:00Z"}} """;
+    AntigravityQuota Snapshot(string fields, int offset) =>
+        AntigravityQuota.ParseStatusLine(System.Text.Encoding.UTF8.GetBytes("{\"product\":\"antigravity\"," + fields + "}"),
+            observed.AddSeconds(offset))!;
+    var directory = Directory.CreateTempSubdirectory("tokenpulse-antigravity-accounts-");
+    try
+    {
+        var path = Path.Combine(directory.FullName, "quota.json");
+        Snapshot(""" "agent_state":"initializing" """, 2).Save(path);
+        Check(!File.Exists(path), "anonymous startup must not create an empty snapshot");
+        Snapshot(rows, 0).Save(path);
+        Check(AntigravityQuota.Load(path) is { Account: null, Rows.Length: 1 }, "allow an initial anonymous reading");
+
+        var first = Snapshot(""" "email":"a@example.invalid", """ + rows, 3);
+        first.Save(path);
+        Snapshot(""" "email":"a@example.invalid","quota":{} """, 400).Save(path);
+        Snapshot(""" "agent_state":"authenticating" """, 401).Save(path);
+        Snapshot(rows, 402).Save(path);
+        var retained = AntigravityQuota.Load(path)!;
+        Equal(first.ObservedAt, retained.ObservedAt);
+        Check(first.Account == retained.Account && first.Rows.SequenceEqual(retained.Rows), "preserve the identified account");
+        Check(!retained.IsCurrent(retained.Rows[0], observed.AddSeconds(402)), "empty callbacks do not extend freshness");
+
+        var switched = Snapshot(""" "email":"b@example.invalid","quota":{} """, 410);
+        switched.Save(path);
+        Snapshot(rows, 411).Save(path);
+        Snapshot(""" "email":"a@example.invalid", """ + rows, 409).Save(path);
+        var waiting = AntigravityQuota.Load(path)!;
+        Check(waiting.Account == switched.Account && waiting.Rows.Length == 0, "no inherited balances after switching");
+        var second = Snapshot(""" "email":"b@example.invalid", """ + rows, 412);
+        second.Save(path);
+        var latest = AntigravityQuota.Load(path)!;
+        Check(latest.Account == second.Account && latest.Rows.SequenceEqual(second.Rows), "the new account can publish");
+    }
+    finally { directory.Delete(recursive: true); }
+}));
+
 await Test("Claude Swift fixture: counters, costs and cache savings", () => Sync(() =>
 {
     var result = Parse(Providers.Claude, Fixture("claude"));

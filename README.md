@@ -188,9 +188,11 @@ open dist/TokenPulse.app
 }
 ```
 
-在 TokenPulse 的「状态栏样式」菜单中打开「在 Antigravity 输入框内展示」即可启用。它只在 Antigravity 桌面窗口处于前台时贴靠在输入框底部工具栏内，以紧凑浅色胶囊样式展示 5 小时 / 周最低剩余比例与实时 Token 速率（`tok/s`）。点击后可向上展开查看各配额池和重置时间，再点可收起，明细里也能直接关闭。使用「允许定位 Antigravity 输入框」可以选择授予 macOS 辅助功能权限，以便精准贴靠输入框位置；TokenPulse 仅读取界面几何信息，不读输入内容。[Windows 接入说明](windows/README.md#antigravity-cli-配额可选)
+在 TokenPulse 的「状态栏样式」菜单中打开「在 Antigravity 输入框内展示」即可启用。它只在 Antigravity 桌面窗口处于前台时贴靠在输入框底部工具栏内，以紧凑浅色胶囊样式展示 5 小时 / 周最低剩余比例与 Antigravity 近 5 分钟的 Token 均速（`5m … tok/s`，按输入和输出计数）。点击后可向上展开查看各配额池和重置时间，再点可收起，明细里也能直接关闭。使用「允许定位 Antigravity 输入框」可以选择授予 macOS 辅助功能权限，以便精准贴靠输入框位置；TokenPulse 仅读取界面几何信息，不读输入内容。[Windows 接入说明](windows/README.md#antigravity-cli-配额可选)
 
 配额属于最近一次写入状态行的 CLI 账号，桌面客户端的 Token 用量仍来自本机日志。TokenPulse 只落盘配额池、余量、时间和从账号邮箱生成的短标记。Mac 端监听本地快照变化。超过五分钟未同步会用时钟图标标记上次额度，达到重置时间后，该配额池进入「待更新」，直到收到新数据。服务端更新由官方 CLI 提供。用 `/statusline disable` 可停止同步，需要删除快照时清理 `~/Library/Application Support/TokenPulse/antigravity-quota.json`。
+
+CLI 暂时没有返回配额时，保留上一份读数及其原始时间。收到明确的新账号标记时切换账号，新账号从自己的配额记录开始显示。
 
 ---
 

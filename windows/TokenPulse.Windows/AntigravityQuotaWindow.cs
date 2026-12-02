@@ -52,7 +52,7 @@ internal sealed class AntigravityQuotaWindow : Window
         Ui.ConfigureWindow(this);
         ResizeMode = ResizeMode.NoResize;
 
-        var body = new StackPanel { Margin = new Thickness(14) };
+        var body = new StackPanel { Name = "AntigravityQuotaContent", Margin = new Thickness(14) };
         var header = Ui.Columns(new GridLength(1, GridUnitType.Star), GridLength.Auto);
         Ui.Put(header, Ui.Text(Title, 15, Ui.Ink, FontWeights.SemiBold), 0);
         Ui.Put(header, Ui.IconButton("\uE711", "关闭", Close), 1);

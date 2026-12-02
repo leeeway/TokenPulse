@@ -291,7 +291,7 @@ struct AntigravityOverlayView: View {
             }
             return window.shortLabel + " " + (display.isHistorical(for: window) ? "上次同步 " : "") + value
         }.joined(separator: "，")
-        return windows + "，" + Self.formatSpeed(state.tokensPerSecond)
+        return windows + "，Antigravity 近 5 分钟均速 " + Self.formatSpeed(state.tokensPerSecond)
     }
 
     private var compactPillButton: some View {
@@ -304,7 +304,7 @@ struct AntigravityOverlayView: View {
                     .fill(Color.primary.opacity(0.14))
                     .frame(width: 1, height: 12)
                 speedRing
-                Text(Self.formatSpeed(state.tokensPerSecond))
+                Text("5m " + Self.formatSpeed(state.tokensPerSecond))
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(Self.speedBlue)
                     .monospacedDigit()
@@ -319,7 +319,7 @@ struct AntigravityOverlayView: View {
         .buttonStyle(.plain)
         .accessibilityLabel(state.expanded ? "收起 TokenPulse 配额明细" : "打开 TokenPulse 配额明细")
         .accessibilityValue(accessibilitySummary)
-        .help("点击查看 Antigravity 各周期余额与重置时间")
+        .help("速率为 Antigravity 近 5 分钟均值。点击查看各周期余额与重置时间。")
     }
 
     private var pillBackground: some View {

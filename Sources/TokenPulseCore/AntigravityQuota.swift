@@ -1,5 +1,6 @@
 import CoreFoundation
 import CryptoKit
+import Darwin
 import Foundation
 
 /// A local snapshot supplied by the opt-in Antigravity CLI status line.
@@ -103,9 +104,24 @@ public struct AntigravityQuota: Codable, Equatable, Sendable {
     }
 
     public func save(to url: URL = location) throws {
-        if let previous = Self.load(from: url), previous.account == account, previous.rows == rows,
-           (0..<60).contains(observedAt - previous.observedAt) { return }
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        // CLI sessions can run the status-line helper in separate processes.
+        // Serialize the account decision together with the atomic replacement.
+        let lock = open(url.appendingPathExtension("lock").path, O_CREAT | O_RDWR | O_CLOEXEC, mode_t(S_IRUSR | S_IWUSR))
+        guard lock >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        defer { _ = close(lock) }
+        while flock(lock, LOCK_EX) != 0 {
+            guard errno == EINTR else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        }
+        let previous = Self.load(from: url)
+        if let previous, observedAt < previous.observedAt { return }
+        // Missing account metadata cannot displace an identified account.
+        if account == nil, previous?.account != nil { return }
+        // Empty callbacks can occur during startup. Only a confirmed account
+        // change should clear another account's balances before new rows arrive.
+        if rows.isEmpty, account == nil || previous?.account == account { return }
+        if let previous, previous.account == account, previous.rows == rows,
+           observedAt - previous.observedAt < 60 { return }
         try JSONEncoder().encode(self).write(to: url, options: .atomic)
     }
 

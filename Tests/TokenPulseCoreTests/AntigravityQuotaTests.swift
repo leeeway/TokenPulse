@@ -56,4 +56,40 @@ struct AntigravityQuotaTests {
         try Data(#"{"version":1,"rows":[]}"#.utf8).write(to: path)
         #expect(AntigravityQuota.load(from: path) == nil)
     }
+
+    @Test func emptyCallbacksPreserveBalancesAndAccountChangesStayIsolated() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let path = directory.appendingPathComponent("antigravity-quota.json")
+        let now = try #require(LogDateParser.parse("2026-11-30T10:00:00Z"))
+        let rows = #""quota":{"gemini-weekly":{"remaining_fraction":0.2,"reset_time":"2026-12-02T10:00:00Z"}}"#
+        func snapshot(_ fields: String, at offset: TimeInterval) throws -> AntigravityQuota {
+            let payload = Data(("{\"product\":\"antigravity\"," + fields + "}").utf8)
+            return try #require(AntigravityQuota.parseStatusLine(payload, now: now.addingTimeInterval(offset)))
+        }
+        let anonymous = try snapshot(rows, at: 0)
+        let startup = try snapshot(#""agent_state":"initializing""#, at: 2)
+        try startup.save(to: path)
+        #expect(AntigravityQuota.load(from: path) == nil)
+        try anonymous.save(to: path)
+        #expect(AntigravityQuota.load(from: path) == anonymous)
+
+        let first = try snapshot(#""email":"a@example.invalid","# + rows, at: 3)
+        try first.save(to: path)
+        try snapshot(#""email":"a@example.invalid","quota":{}"#, at: 400).save(to: path)
+        try snapshot(#""agent_state":"authenticating""#, at: 401).save(to: path)
+        try snapshot(rows, at: 402).save(to: path)
+        #expect(AntigravityQuota.load(from: path) == first)
+        #expect(!first.isCurrent(first.rows[0], at: now.addingTimeInterval(402)))
+
+        let switched = try snapshot(#""email":"b@example.invalid","quota":{}"#, at: 410)
+        try switched.save(to: path)
+        try snapshot(rows, at: 411).save(to: path)
+        try snapshot(#""email":"a@example.invalid","# + rows, at: 409).save(to: path)
+        #expect(AntigravityQuota.load(from: path) == switched)
+
+        let second = try snapshot(#""email":"b@example.invalid","# + rows, at: 412)
+        try second.save(to: path)
+        #expect(AntigravityQuota.load(from: path) == second)
+    }
 }

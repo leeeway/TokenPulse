@@ -39,6 +39,29 @@ private final class MockOllamaProtocol: URLProtocol, @unchecked Sendable {
 
 @Suite("Mac correctness regressions", .serialized)
 struct MacRegressionTests {
+    @Test func antigravitySpeedUsesTheWholeFiveMinuteWindowIndependentlyOfDashboardPeriod() {
+        let midnight = Calendar.current.startOfDay(for: Date(timeIntervalSince1970: 1_796_200_000))
+        let now = midnight.addingTimeInterval(60)
+        func event(_ id: String, provider: AIProvider = .antigravity, offset: TimeInterval,
+                   knownTimestamp: Bool = true) -> TokenUsageEvent {
+            TokenUsageEvent(id: id, provider: provider, model: "fixture", timestamp: now.addingTimeInterval(offset),
+                            sessionId: id, inputTokens: 200, cacheReadTokens: 2_000, outputTokens: 100,
+                            hasKnownTimestamp: knownTimestamp)
+        }
+        let events = (0..<30).map { event("agy-\($0)", offset: -Double($0 + 100)) } + [
+            event("first", offset: -300), event("last", offset: 0),
+            event("too-old", offset: -301), event("future", offset: 1),
+            event("undated", offset: 0, knownTimestamp: false), event("other", provider: .codex, offset: 0)
+        ]
+        let today = UsageCollector.buildSnapshot(allEvents: events, rateLimits: [:], runningLocalModels: [],
+                                                 window: .today, now: now)
+        let all = UsageCollector.buildSnapshot(allEvents: events, rateLimits: [:], runningLocalModels: [],
+                                               window: .allTime, now: now)
+        #expect(all.recentEvents.count == 25)
+        #expect(today.antigravityFiveMinuteTokens == 32 * 300)
+        #expect(all.antigravityFiveMinuteTokens == today.antigravityFiveMinuteTokens)
+    }
+
     @Test func logTimestampFastPathKeepsLegacyPrecisionAndTimezoneFallback() throws {
         let whole = try #require(LogDateParser.parse("2026-12-01T03:11:01Z"))
         #expect(LogDateParser.parse("2026-12-01T11:11:01+08:00") == whole)

@@ -293,6 +293,7 @@ public struct DashboardSnapshot: Codable, Sendable, Equatable {
     public let recentEvents: [TokenUsageEvent]
     public let runningLocalModels: [LocalRunningModel]
     public var unknownTimestampEventCount = 0
+    package var antigravityFiveMinuteTokens = 0
 
     private enum CodingKeys: String, CodingKey {
         case generatedAt, window, totalInputTokens, totalCacheWriteTokens, totalCacheReadTokens, totalOutputTokens

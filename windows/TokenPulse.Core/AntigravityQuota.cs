@@ -86,17 +86,34 @@ public sealed record AntigravityQuota(int Version, long ObservedAt, string? Acco
 
     public void Save(string? path = null)
     {
-        path ??= Location;
-        if (Load(path) is { } previous && previous.Account == Account && previous.Rows.SequenceEqual(Rows)
-            && ObservedAt - previous.ObservedAt is >= 0 and < 60) return;
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        path = Path.GetFullPath(path ?? Location);
+        var lockPath = OperatingSystem.IsWindows() ? path.ToUpperInvariant() : path;
+        var lockKey = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(lockPath)));
+        // Status-line callbacks can arrive from separate CLI processes.
+        using var writer = new Mutex(false, "TokenPulse.AntigravityQuota." + lockKey);
         try
         {
-            File.WriteAllBytes(temporary, JsonSerializer.SerializeToUtf8Bytes(this, JsonOptions));
-            File.Move(temporary, path, overwrite: true);
+            if (!writer.WaitOne(TimeSpan.FromSeconds(1))) throw new IOException("Antigravity quota cache is busy.");
         }
-        finally { File.Delete(temporary); }
+        catch (AbandonedMutexException) { /* This process now owns the mutex. */ }
+        try
+        {
+            var previous = Load(path);
+            if (previous is not null && ObservedAt < previous.ObservedAt) return;
+            if (Account is null && previous?.Account is not null) return;
+            if (Rows.Length == 0 && (Account is null || previous?.Account == Account)) return;
+            if (previous is not null && previous.Account == Account && previous.Rows.SequenceEqual(Rows)
+                && ObservedAt - previous.ObservedAt < 60) return;
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                File.WriteAllBytes(temporary, JsonSerializer.SerializeToUtf8Bytes(this, JsonOptions));
+                File.Move(temporary, path, overwrite: true);
+            }
+            finally { File.Delete(temporary); }
+        }
+        finally { writer.ReleaseMutex(); }
     }
 
     public string StatusLine(DateTimeOffset now)

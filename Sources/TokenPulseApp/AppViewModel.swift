@@ -89,7 +89,7 @@ public final class AppViewModel: ObservableObject {
         }
     }
     @Published public var snapshot: DashboardSnapshot {
-        didSet { antigravityOverlay?.updateTokensPerSecond(recentTokensPerSecond) }
+        didSet { antigravityOverlay?.updateTokensPerSecond(Double(snapshot.antigravityFiveMinuteTokens) / 300) }
     }
     @Published public var isRefreshing = false
     @Published public var copiedToast = false
@@ -253,14 +253,6 @@ public final class AppViewModel: ObservableObject {
         case .costOnly:
             return TokenFormatters.usd(s.totalCostUSD)
         }
-    }
-
-    var recentTokensPerSecond: Double {
-        let cutoff = snapshot.generatedAt.addingTimeInterval(-300)
-        let activeTokens = snapshot.recentEvents
-            .filter { $0.hasKnownTimestamp && $0.timestamp >= cutoff }
-            .reduce(0) { $0 + $1.inputTokens + $1.outputTokens }
-        return Double(activeTokens) / 300.0
     }
 
     var lowestQuota: QuotaObservation? {

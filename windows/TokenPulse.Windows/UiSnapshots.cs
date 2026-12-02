@@ -487,7 +487,8 @@ internal static class UiSnapshots
     }
     private static void Save(FrameworkElement root, string directory, string name)
     {
-        var panel = Descendants<FrameworkElement>(root).Single(e => e.Name is "DashboardContent" or "SettingsContent" or "QuotaLedgerContent");
+        var panel = Descendants<FrameworkElement>(root).Single(e =>
+            e.Name is "DashboardContent" or "SettingsContent" or "QuotaLedgerContent" or "AntigravityQuotaContent");
         var bounds = panel.TransformToAncestor(root).TransformBounds(new Rect(panel.RenderSize));
         if (panel.ActualWidth > panel.MaxWidth + 1 || panel.ActualHeight > panel.MaxHeight + 1
             || Math.Abs((bounds.Left + bounds.Right) / 2 - root.ActualWidth / 2) > 2)

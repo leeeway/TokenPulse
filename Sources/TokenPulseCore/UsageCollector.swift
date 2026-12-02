@@ -235,10 +235,14 @@ public final class UsageCollector: @unchecked Sendable {
         let fiveMinAgo = now.addingTimeInterval(-300)
         var recentFiveMinTokens = 0
         var recentFiveMinCost = 0.0
+        var antigravityFiveMinuteTokens = 0
         for ev in allEvents {
             if ev.hasKnownTimestamp && ev.timestamp >= fiveMinAgo && ev.timestamp <= now.addingTimeInterval(60) {
                 recentFiveMinTokens += ev.totalTokens
                 recentFiveMinCost += ev.costUSD
+                if ev.provider == .antigravity, ev.timestamp <= now {
+                    antigravityFiveMinuteTokens += ev.inputTokens + ev.outputTokens
+                }
             }
         }
 
@@ -375,7 +379,8 @@ public final class UsageCollector: @unchecked Sendable {
             dailyTrend: dailyPoints,
             recentEvents: Array(filtered.prefix(25)),
             runningLocalModels: runningLocalModels,
-            unknownTimestampEventCount: allEvents.filter { !$0.hasKnownTimestamp }.count
+            unknownTimestampEventCount: allEvents.filter { !$0.hasKnownTimestamp }.count,
+            antigravityFiveMinuteTokens: antigravityFiveMinuteTokens
         )
     }
 }
