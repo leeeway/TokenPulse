@@ -66,6 +66,9 @@ jobs:
             throw 'Startup smoke test timed out'
           }
           if ($app.ExitCode -ne 0) { throw "Startup smoke test failed: $($app.ExitCode)" }
+      - name: Antigravity snapshot recovery after reopening the tray details
+        shell: powershell
+        run: ./scripts/test-quota-reopen.ps1 -Exe ./dist/TokenPulse-Windows-x64/TokenPulse.exe
       - name: Render WPF visual scenarios
         run: |
           $app = Start-Process ./dist/TokenPulse-Windows-x64/TokenPulse.exe -ArgumentList '--visual-test', 'dist/ui-previews' -PassThru

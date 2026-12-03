@@ -33,6 +33,8 @@ jobs:
         run: |
           chmod +x scripts/build-app.sh
           ./scripts/build-app.sh
+      - name: Antigravity snapshot recovery after reopening the capsule
+        run: bash scripts/test-mac-quota-reopen.sh dist/TokenPulse.app
       - name: Archive macOS preview
         run: |
           codesign --verify --deep --strict dist/TokenPulse.app
