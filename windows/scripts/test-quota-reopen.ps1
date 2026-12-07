@@ -162,28 +162,49 @@ try {
         $panel
     }
 
-    $original = Until 9 'both old quotas pending' {
-        $panel = Read-Panel
-        if ($null -eq $panel) { return }
-        $names = @(LabelNames $panel)
-        if ((Has-QuotaRow $names 'gemini · 5 小时' '待更新' "重置 $($oldFive.LocalDateTime.ToString('g'))") -and
-            (Has-QuotaRow $names 'gemini · 周' '待更新' "重置 $($oldWeek.LocalDateTime.ToString('g'))")) {
-            $panel
+    function Wait-QuotaPanel([string]$Description, [string]$FiveBalance, [DateTimeOffset]$FiveReset,
+                             [string]$WeekBalance, [DateTimeOffset]$WeekReset, [int]$TimeoutSeconds = 4) {
+        $observed = @{ Labels = @() }
+        try {
+            $panel = Until $TimeoutSeconds $Description {
+                $visible = Read-Panel
+                if ($null -eq $visible) { return }
+                $names = @(LabelNames $visible)
+                $observed.Labels = $names
+                if ((Has-QuotaRow $names 'gemini · 5 小时' $FiveBalance "重置 $($FiveReset.LocalDateTime.ToString('g'))") -and
+                    (Has-QuotaRow $names 'gemini · 周' $WeekBalance "重置 $($WeekReset.LocalDateTime.ToString('g'))")) {
+                    $visible
+                }
+            }
+        } catch {
+            throw "$_. Visible labels: $($observed.Labels -join ' / ')"
         }
-    }
-    $oldHandle = [IntPtr]$original.Current.NativeWindowHandle
-    Click $focusElement
-    $null = Until 8 'Notepad in the foreground and quota details closed' {
-        if ([DesktopMouse]::GetForegroundWindow() -eq $focusHandle -and
-            -not [DesktopMouse]::IsWindow($oldHandle) -and $null -eq (Read-Panel)) { $true }
+        Write-Host ($observed.Labels -join ' / ')
+        $panel
     }
 
+    function Test-DetailsHidden([IntPtr]$Handle) {
+        [DesktopMouse]::GetForegroundWindow() -eq $focusHandle -and
+            -not [DesktopMouse]::IsWindow($Handle) -and $null -eq (Read-Panel)
+    }
+
+    function Hide-Details($Panel) {
+        $handle = [IntPtr]$Panel.Current.NativeWindowHandle
+        Click $focusElement
+        $null = Until 8 'Notepad in the foreground and quota details closed' {
+            if (Test-DetailsHidden $handle) { $true }
+        }
+        $handle
+    }
+
+    $original = Wait-QuotaPanel 'both old quotas pending' '待更新' $oldFive '待更新' $oldWeek -TimeoutSeconds 9
+    $oldHandle = Hide-Details $original
     $oldId = [DesktopMouse]::FileIdentifier($quotaPath)
     $oldFile = Get-Item -LiteralPath $quotaPath
     $oldLength = $oldFile.Length
     $oldMtime = $oldFile.LastWriteTimeUtc.Ticks
     $now = [DateTimeOffset]::UtcNow
-    $newFive = $now.AddHours(5)
+    $newFive = $now.AddSeconds(15)
     $newWeek = $now.AddDays(7)
     Save-Snapshot $newFive $newWeek 92 72 ($now.ToUnixTimeSeconds())
     $newFile = Get-Item -LiteralPath $quotaPath
@@ -192,29 +213,31 @@ try {
         throw 'Replacement must preserve size and mtime and have a different file ID'
     }
     Start-Sleep -Milliseconds 3150
-    if ([DesktopMouse]::GetForegroundWindow() -ne $focusHandle -or
-        [DesktopMouse]::IsWindow($oldHandle) -or $null -ne (Read-Panel)) {
+    if (-not (Test-DetailsHidden $oldHandle)) {
         throw 'TokenPulse details did not stay closed during replacement'
     }
     Write-Host 'Notepad held focus while the same-size, same-mtime snapshot was replaced.'
     Click (Find-ActualTrayIcon $running $iconPattern)
     $clock = [Diagnostics.Stopwatch]::StartNew()
-    $observed = @{ Labels = @() }
-    try {
-        $null = Until 4 'both new balances and reset times after reopening' {
-            $panel = Read-Panel
-            if ($null -eq $panel) { return }
-            $names = @(LabelNames $panel)
-            $observed.Labels = $names
-            if ((Has-QuotaRow $names 'gemini · 5 小时' '剩余 92%' "重置 $($newFive.LocalDateTime.ToString('g'))") -and
-                (Has-QuotaRow $names 'gemini · 周' '剩余 72%' "重置 $($newWeek.LocalDateTime.ToString('g'))") -and
-                $names -notcontains '待更新') { $true }
-        }
-    } catch {
-        throw "Failed to recover after reopening. Visible labels: $($observed.Labels -join ' / '). $_"
-    }
+    $reopened = Wait-QuotaPanel 'both new quotas after reopening' '剩余 92%' $newFive '剩余 72%' $newWeek
     Write-Host "Recovered after $($clock.ElapsedMilliseconds) ms in the same TokenPulse process."
-    Write-Host ($observed.Labels -join ' / ')
+
+    $reopenedHandle = Hide-Details $reopened
+    if ([DateTimeOffset]::UtcNow -ge $newFive) { throw 'The 5-hour quota expired before the details closed' }
+    $newId = [DesktopMouse]::FileIdentifier($quotaPath)
+    $hash = (Get-FileHash -LiteralPath $quotaPath).Hash
+    $null = Until 16 'the 5-hour reset while details are closed' {
+        if (-not (Test-DetailsHidden $reopenedHandle)) { throw 'Details reopened before the 5-hour reset' }
+        if ([DateTimeOffset]::UtcNow -ge $newFive) { $true }
+    }
+    if ($newId -ne [DesktopMouse]::FileIdentifier($quotaPath) -or
+        $oldMtime -ne (Get-Item -LiteralPath $quotaPath).LastWriteTimeUtc.Ticks -or
+        $hash -ne (Get-FileHash -LiteralPath $quotaPath).Hash) {
+        throw 'The snapshot changed while waiting for the 5-hour reset'
+    }
+    Click (Find-ActualTrayIcon $running $iconPattern)
+    $null = Wait-QuotaPanel 'only the 5-hour quota pending' '待更新' $newFive '剩余 72%' $newWeek
+    Write-Host 'Only the 5-hour quota expired while hidden. The weekly balance and both reset times stayed correct.'
 } finally {
     foreach ($process in @($running, $focusApp)) {
         if ($null -ne $process -and -not $process.HasExited) {

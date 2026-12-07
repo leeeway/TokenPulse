@@ -41,7 +41,7 @@ private struct Snapshot {
     init(expired: Bool) {
         fiveHour = expired ? 37 : 92
         weekly = expired ? 82 : 72
-        fiveHourReset = observed + (expired ? -180 : 18_000)
+        fiveHourReset = observed + (expired ? -180 : 15)
         weeklyReset = observed + (expired ? -120 : 604_800)
     }
 
@@ -64,10 +64,9 @@ private struct Snapshot {
         }
     }
 
-    func matches(_ labels: [String], pending: Bool) -> Bool {
-        hasRow(labels, "gemini · 5 小时", pending ? "待更新" : "剩余 \(fiveHour)%", fiveHourReset) &&
-            hasRow(labels, "gemini · 周", pending ? "待更新" : "剩余 \(weekly)%", weeklyReset) &&
-            (pending || !labels.contains("待更新"))
+    func matches(_ labels: [String], fiveHourPending: Bool, weeklyPending: Bool) -> Bool {
+        hasRow(labels, "gemini · 5 小时", fiveHourPending ? "待更新" : "剩余 \(fiveHour)%", fiveHourReset) &&
+            hasRow(labels, "gemini · 周", weeklyPending ? "待更新" : "剩余 \(weekly)%", weeklyReset)
     }
 
     private func hasRow(_ labels: [String], _ name: String, _ balance: String, _ reset: Int64) -> Bool {
@@ -171,15 +170,16 @@ private func openDetails(_ pid: pid_t) throws -> Window {
     }
 }
 
-private func verifyDetails(_ expected: Snapshot, pending: Bool, pid: pid_t, window: Window) throws {
+private func verifyDetails(_ expected: Snapshot, pid: pid_t, window: Window, description: String,
+                           fiveHourPending: Bool = false, weeklyPending: Bool = false) throws {
     var lastLabels: [String] = []
     do {
-        _ = try wait(pending ? "both pending quotas" : "both updated balances and reset times", seconds: 4) {
+        _ = try wait(description, seconds: 4) {
             guard NSWorkspace.shared.frontmostApplication?.bundleIdentifier == antigravityID,
                   floatingWindows().contains(where: { $0.owner == pid && $0.number == window.number && $0.frame.height > 80 })
             else { return nil as Bool? }
             lastLabels = readText(from: pid)
-            return expected.matches(lastLabels, pending: pending) ? true : nil
+            return expected.matches(lastLabels, fiveHourPending: fiveHourPending, weeklyPending: weeklyPending) ? true : nil
         }
     } catch {
         throw TestFailure(description: "\(error). Visible labels: \(lastLabels.joined(separator: " / "))")
@@ -193,13 +193,35 @@ private func run(_ file: URL, pid: pid_t, hostApplication: String, focusApplicat
     }
     try activate(antigravityID, application: hostApplication)
     let hostPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
+
+    func requireHidden() throws {
+        guard NSWorkspace.shared.frontmostApplication?.bundleIdentifier == otherWindowID,
+              floatingWindows().allSatisfy({ $0.owner != pid }), kill(pid, 0) == 0 else {
+            throw TestFailure(description: "TokenPulse did not remain running with its capsule hidden")
+        }
+    }
+
+    func hide() throws {
+        try activate(otherWindowID, application: focusApplication)
+        _ = try wait("capsule to hide") { floatingWindows().allSatisfy { $0.owner != pid } ? true : nil }
+        try requireHidden()
+    }
+
+    func reopen() throws -> Window {
+        try activate(antigravityID, application: hostApplication)
+        guard kill(pid, 0) == 0, NSWorkspace.shared.frontmostApplication?.processIdentifier == hostPID else {
+            throw TestFailure(description: "A different process was reopened")
+        }
+        return try openDetails(pid)
+    }
+
     let initial = try openDetails(pid)
     let expired = Snapshot(expired: true)
     try expired.write(to: file)
-    try verifyDetails(expired, pending: true, pid: pid, window: initial)
+    try verifyDetails(expired, pid: pid, window: initial, description: "both pending quotas",
+                      fiveHourPending: true, weeklyPending: true)
 
-    try activate(otherWindowID, application: focusApplication)
-    _ = try wait("capsule to hide") { floatingWindows().allSatisfy { $0.owner != pid } ? true : nil }
+    try hide()
     let before = try FileStamp(file)
     let fresh = Snapshot(expired: false)
     try fresh.write(to: file)
@@ -208,19 +230,29 @@ private func run(_ file: URL, pid: pid_t, hostApplication: String, focusApplicat
         throw TestFailure(description: "The replacement must preserve size and mtime and have a different inode")
     }
     Thread.sleep(forTimeInterval: 3.15)
-    guard NSWorkspace.shared.frontmostApplication?.bundleIdentifier == otherWindowID,
-          floatingWindows().allSatisfy({ $0.owner != pid }), kill(pid, 0) == 0 else {
-        throw TestFailure(description: "TokenPulse did not remain running with its capsule hidden")
-    }
+    try requireHidden()
 
-    try activate(antigravityID, application: hostApplication)
     let start = clock.systemUptime
-    let reopened = try openDetails(pid)
-    guard kill(pid, 0) == 0, NSWorkspace.shared.frontmostApplication?.processIdentifier == hostPID else {
-        throw TestFailure(description: "A different process was reopened")
-    }
-    try verifyDetails(fresh, pending: false, pid: pid, window: reopened)
+    let reopened = try reopen()
+    try verifyDetails(fresh, pid: pid, window: reopened, description: "both updated balances and reset times")
     print("Both quotas recovered in \(Int((clock.systemUptime - start) * 1000)) ms after returning and opening.")
+
+    try hide()
+    let reset = Date(timeIntervalSince1970: Double(fresh.fiveHourReset))
+    guard Date() < reset else {
+        throw TestFailure(description: "The 5-hour quota expired before the capsule was hidden")
+    }
+    let snapshot = try Data(contentsOf: file)
+    Thread.sleep(forTimeInterval: reset.timeIntervalSinceNow + 0.1)
+    try requireHidden()
+    let unchanged = try FileStamp(file)
+    guard unchanged.inode == after.inode, unchanged.hasSameSizeAndTime(as: after),
+          try Data(contentsOf: file) == snapshot else {
+        throw TestFailure(description: "The snapshot changed while waiting for the 5-hour reset")
+    }
+    try verifyDetails(fresh, pid: pid, window: reopen(), description: "only the 5-hour quota pending",
+                      fiveHourPending: true)
+    print("Only the 5-hour quota expired while hidden. The weekly balance and both reset times stayed correct.")
 }
 
 @MainActor
