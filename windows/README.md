@@ -4,9 +4,9 @@
 
 ## 使用
 
-从 GitHub Releases 下载 `TokenPulse-Windows-x64.zip`，将整个文件夹解压到固定位置，启动 `TokenPulse.exe`。压缩包自带 .NET 运行时。预览包未签署 Windows 发布者签名，更新时需手动下载。[Windows 0.5.8 Preview](https://github.com/leeeway/TokenPulse/releases/tag/windows-v0.5.8)
+从 GitHub Releases 下载 `TokenPulse-Windows-x64.zip`，将整个文件夹解压到固定位置，启动 `TokenPulse.exe`。压缩包自带 .NET 运行时。预览包未签署 Windows 发布者签名，更新时需手动下载。[Windows 0.5.9 Preview](https://github.com/leeeway/TokenPulse/releases/tag/windows-v0.5.9)
 
-**更新时先从旧托盘菜单选择「退出」，再启动新目录中的程序。** 当前版本 `0.5.8`，可在面板底部、托盘悬停提示和安装目录的 `BUILD-INFO.txt` 确认。该文件也记录构建提交。托盘面板和配额账本的当前周期均用绿色、橙色、红色和灰色标记剩余配额状态。
+**更新时先从旧托盘菜单选择「退出」，再启动新目录中的程序。** 当前版本 `0.5.9`，可在面板底部、托盘悬停提示和安装目录的 `BUILD-INFO.txt` 确认。该文件也记录构建提交。托盘面板和配额账本的当前周期均用绿色、橙色、红色和灰色标记剩余配额状态。
 
 - 左键托盘图标打开面板，悬停查看今日 Token 与等效 API 费用。
 - 右键菜单提供打开、刷新、设置、退出。关闭窗口继续驻留托盘；退出请使用托盘菜单。
