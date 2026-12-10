@@ -18,7 +18,7 @@ struct TokenPulseMainApp: App {
                     viewModel.dashboardVisibilityChanged(visible)
                 })
         } label: {
-            let compact = viewModel.displayMode == .quotaOnly
+            let compact = viewModel.displayMode.isCompactQuota
             let text = viewModel.menuBarText
             let highBurnRate = viewModel.snapshot.isHighBurnRate
             HStack(spacing: compact ? 2 : 4) {

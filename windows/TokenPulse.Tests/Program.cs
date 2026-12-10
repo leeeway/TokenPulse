@@ -383,6 +383,59 @@ await Test("An inaccessible Codex log does not suppress readable live quota wind
     Equal(SourceState.Error, result.Statuses.Single(s => s.Provider == Providers.Codex).State);
     Equal(12.5, result.LatestQuotas(now).Single(o => o.WindowMinutes == 300).UsedPercent);
 }));
+await Test("Live quota holds the newest reading across log rotation until expiry or a new observation", () => Sync(() =>
+{
+    using var folder = new TestDirectory();
+    Directory.CreateDirectory(folder.Settings.CodexDirectory);
+    var time = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+    var currentTime = DateTimeOffset.FromUnixTimeSeconds(time);
+    var reset = currentTime.AddSeconds(30);
+    var newest = Path.Combine(folder.Settings.CodexDirectory, "newest.jsonl");
+    WriteQuota(Path.Combine(folder.Settings.CodexDirectory, "older.jsonl"), 85, currentTime.AddSeconds(-10), currentTime.AddMinutes(4));
+    WriteQuota(newest, 9, currentTime.AddSeconds(-2), reset);
+
+    var scanner = new LogScanner();
+    LiveQuotaScan Read(Settings settings)
+    {
+        LiveQuotaScan? published = null;
+        scanner.Scan(settings, default, update => published = update);
+        return published ?? throw new Exception("Missing live Codex quota update");
+    }
+
+    var initial = Read(folder.Settings).ForDisplay([], currentTime);
+    Equal(91d, initial.Single().RemainingPercent);
+    Equal(reset, initial.Single().ResetsAtUtc);
+
+    File.Delete(newest);
+    var rotated = Read(folder.Settings);
+    Check(rotated.SourceAvailable && !rotated.PartialRead, "log rotation should not be a read failure");
+    Equal(85d, rotated.Observations.Single().UsedPercent);
+    Equal(initial.Single(), rotated.ForDisplay(initial, currentTime).Single());
+    var afterReset = rotated.ForDisplay(initial, reset).Single();
+    Check(afterReset.IsExpired(reset), "the older cycle became active again");
+
+    WriteQuota(newest, 4, currentTime.AddSeconds(-1), currentTime.AddHours(1));
+    var updated = Read(folder.Settings).ForDisplay(initial, reset);
+    Equal(96d, updated.Single().RemainingPercent);
+    Check(Read(folder.Settings with { EnableCodex = false }).ForDisplay(updated, reset).Count == 0,
+        "a disabled source must clear the live quota");
+    Directory.Delete(folder.Settings.CodexDirectory, recursive: true);
+    Check(Read(folder.Settings).ForDisplay(updated, reset).Count == 0, "an unavailable source must clear the live quota");
+
+    static void WriteQuota(string path, int used, DateTimeOffset recordedAt, DateTimeOffset resetsAt)
+    {
+        var row = JsonSerializer.Serialize(new
+        {
+            timestamp = recordedAt.UtcDateTime,
+            payload = new
+            {
+                type = "token_count",
+                rate_limits = new { primary = new { used_percent = used, window_minutes = 300, resets_at = resetsAt.ToUnixTimeSeconds() } }
+            }
+        });
+        File.WriteAllText(path, row + "\n");
+    }
+}));
 await Test("A replacement with the same length and modification time invalidates the quota cache", () => Sync(() =>
 {
     using var folder = new TestDirectory();

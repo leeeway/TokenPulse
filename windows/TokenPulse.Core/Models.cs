@@ -53,7 +53,14 @@ public sealed record ParsedLog(IReadOnlyList<UsageEvent> Events, RateLimit? Rate
 }
 public enum SourceState { Ready, Missing, Error, Disabled, Warning }
 public sealed record SourceStatus(string Provider, string Path, SourceState State, string Message);
-public sealed record LiveQuotaScan(IReadOnlyList<QuotaObservation> Observations, bool PartialRead, bool HasUnverifiedQuota);
+public sealed record LiveQuotaScan(IReadOnlyList<QuotaObservation> Observations, bool PartialRead, bool HasUnverifiedQuota)
+{
+    public bool SourceAvailable { get; init; }
+
+    // A readable source can lose its newest file during rotation.
+    public IReadOnlyList<QuotaObservation> ForDisplay(IEnumerable<QuotaObservation> previous, DateTimeOffset now) =>
+        SourceAvailable || PartialRead ? QuotaObservation.LatestByWindow(previous.Concat(Observations), now) : Observations;
+}
 public sealed record ScanResult(IReadOnlyList<UsageEvent> Events, IReadOnlyList<RateLimit> RateLimits,
     IReadOnlyList<SourceStatus> Statuses)
 {

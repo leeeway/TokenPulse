@@ -6,6 +6,7 @@ import UserNotifications
 
 public enum MenuBarDisplayMode: String, CaseIterable, Identifiable {
     case quotaOnly = "quota_only"
+    case fiveHourQuota = "five_hour_quota"
     case iconOnly = "icon_only"
     case tokensAndCost = "tokens_cost"
     case upDownStream = "up_down"
@@ -13,9 +14,12 @@ public enum MenuBarDisplayMode: String, CaseIterable, Identifiable {
 
     public var id: String { rawValue }
 
+    var isCompactQuota: Bool { self == .quotaOnly || self == .fiveHourQuota }
+
     public var label: String {
         switch self {
         case .quotaOnly: return "最低剩余配额（紧凑）"
+        case .fiveHourQuota: return "固定显示 Codex 5 小时配额"
         case .iconOnly: return "仅图标（最省空间）"
         case .tokensAndCost: return "总 Token + 价值"
         case .upDownStream: return "上下行 Token"
@@ -244,6 +248,11 @@ public final class AppViewModel: ObservableObject {
         case .quotaOnly:
             guard let lowestQuota else { return "" }
             return QuotaIndicator(usedPercent: lowestQuota.usedPercent, expired: false).percentText ?? ""
+        case .fiveHourQuota:
+            let percent = fiveHourQuota.flatMap {
+                QuotaIndicator(usedPercent: $0.usedPercent, expired: $0.isExpired(at: quotaNow)).percentText
+            }
+            return "5h " + (percent ?? "—")
         case .iconOnly:
             return ""
         case .tokensAndCost:
@@ -259,13 +268,23 @@ public final class AppViewModel: ObservableObject {
         codexQuotas.filter { !$0.isExpired(at: quotaNow) }.min { $0.remainingPercent < $1.remainingPercent }
     }
 
+    private var fiveHourQuota: QuotaObservation? {
+        codexQuotas.first { $0.windowMinutes == 300 }
+    }
+
     var quotaHelp: String? {
+        if displayMode == .fiveHourQuota {
+            return fiveHourQuota.map { QuotaIndicator.summary(of: $0, at: quotaNow) } ?? "Codex 5h 余量未知"
+        }
         if let lowestQuota { return QuotaIndicator.summary(of: lowestQuota, at: quotaNow) }
         return codexQuotas.isEmpty ? nil : "Codex 配额待更新"
     }
 
     var showsMenuBarQuotaWarning: Bool {
-        lowestQuota?.isLow == true
+        if displayMode == .fiveHourQuota {
+            return fiveHourQuota.map { !$0.isExpired(at: quotaNow) && $0.isLow } ?? false
+        }
+        return lowestQuota?.isLow == true
     }
 
     func setQuotaNotifications(_ enabled: Bool) {
@@ -301,7 +320,9 @@ public final class AppViewModel: ObservableObject {
 
     private func receiveQuotas(_ input: CodexLedgerInput, now: Date) {
         let verified = input.latestQuotas(at: now)
-        let readings = input.partialRead ? QuotaObservation.latestByWindow(codexQuotas + verified, at: now) : verified
+        // Rotation can remove the newest log even when the directory was read successfully.
+        let readings = input.sourceAvailable || input.partialRead
+            ? QuotaObservation.latestByWindow(codexQuotas + verified, at: now) : verified
         if codexQuotas != readings { codexQuotas = readings }
         advanceQuotaClock(to: now)
         guard quotaNotificationsEnabled else { return }

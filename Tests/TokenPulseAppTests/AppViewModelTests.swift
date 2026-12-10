@@ -162,6 +162,62 @@ struct AppViewModelTests {
     }
 
     @Test @MainActor
+    func liveQuotaDoesNotRollBackWhenTheNewestLogRotates() async throws {
+        let suite = "TokenPulse.Tests." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let logs = root.appendingPathComponent("codex")
+        try FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let now = Date(timeIntervalSince1970: 1792540800)
+        let clock = QuotaTestClock(now)
+        let latestReset = now.addingTimeInterval(30)
+        let formatter = ISO8601DateFormatter()
+        func write(_ file: String, used: Int, observedAt: Date, reset: Date) throws {
+            let stamp = formatter.string(from: observedAt)
+            let epoch = Int(reset.timeIntervalSince1970)
+            let row = #"{"timestamp":"\#(stamp)","payload":{"type":"token_count","rate_limits":{"primary":{"window_minutes":300,"resets_at":\#(epoch),"used_percent":\#(used)}}}}"#
+            try Data((row + "\n").utf8).write(to: logs.appendingPathComponent(file))
+        }
+        try write("older.jsonl", used: 85, observedAt: now.addingTimeInterval(-10), reset: now.addingTimeInterval(240))
+        try write("latest.jsonl", used: 9, observedAt: now, reset: latestReset)
+        let usage = UsageCollector(adapters: [CodexAdapter(baseDirectory: logs)],
+                                   customEventsURL: root.appendingPathComponent("custom.jsonl"))
+        let model = AppViewModel(collector: ProbeOnlyCollector(usage: usage), defaults: defaults,
+                                 startsAutomatically: false, clock: { clock.now }, ledgerDirectory: root.appendingPathComponent("ledger"))
+
+        model.refreshAutomatically()
+        try await eventually { !model.isRefreshing }
+        #expect(model.menuBarText == "91%")
+        let accepted = try #require(model.lowestQuota)
+
+        try FileManager.default.removeItem(at: logs.appendingPathComponent("latest.jsonl"))
+        model.refreshAutomatically()
+        try await eventually { !model.isRefreshing }
+        #expect(model.lowestQuota == accepted)
+        #expect(!model.showsMenuBarQuotaWarning)
+
+        clock.set(latestReset)
+        model.refreshAutomatically()
+        try await eventually { !model.isRefreshing }
+        #expect(model.lowestQuota == nil)
+        #expect(model.quotaHelp == "Codex 配额待更新")
+
+        clock.set(latestReset.addingTimeInterval(1))
+        try write("next.jsonl", used: 4, observedAt: clock.now, reset: clock.now.addingTimeInterval(3600))
+        model.refreshAutomatically()
+        try await eventually { !model.isRefreshing }
+        #expect(model.menuBarText == "96%")
+
+        try FileManager.default.removeItem(at: logs)
+        model.refreshAutomatically()
+        try await eventually { !model.isRefreshing }
+        #expect(model.codexQuotas.isEmpty)
+    }
+
+    @Test @MainActor
     func menuBarQuotaPublishesBeforeAnotherProviderFinishesScanning() async throws {
         let suite = "TokenPulse.Tests." + UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -482,5 +538,47 @@ struct AppViewModelTests {
         let restored = AppViewModel(collector: ControlledCollector(), defaults: defaults, startsAutomatically: false)
         #expect(restored.displayMode == .iconOnly)
         #expect(restored.menuBarText.isEmpty)
+    }
+
+    @Test @MainActor
+    func pinnedFiveHourQuotaKeepsItsOwnBalanceWarningAndExpiry() async throws {
+        let suite = "TokenPulse.Tests." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let collector = ControlledCollector()
+        let clock = QuotaTestClock(collector.now)
+        let model = AppViewModel(collector: collector, defaults: defaults, startsAutomatically: false,
+                                 clock: { clock.now }, ledgerDirectory: directory)
+        let now = clock.now
+        let shortReset = now.addingTimeInterval(60)
+        collector.setLedgerInput(CodexLedgerInput(observations: [
+            QuotaObservation(observedAt: now, windowRole: "primary", windowMinutes: 300,
+                             resetsAt: shortReset, usedPercent: 25),
+            QuotaObservation(observedAt: now, windowRole: "secondary", windowMinutes: 10080,
+                             resetsAt: now.addingTimeInterval(120), usedPercent: 85)
+        ], scannedAt: now, sourceAvailable: true))
+        model.refreshAutomatically()
+        try await eventually { !model.isRefreshing }
+        #expect(model.menuBarText == "15%")
+        #expect(model.showsMenuBarQuotaWarning)
+
+        model.displayMode = .fiveHourQuota
+        #expect(model.menuBarText == "5h 75%")
+        #expect(!model.showsMenuBarQuotaWarning)
+        #expect(model.quotaHelp?.contains("Codex 5h") == true)
+        clock.set(shortReset)
+        model.quotaDeadlineReached(at: shortReset)
+        #expect(model.menuBarText == "5h —")
+        #expect(model.quotaHelp?.contains("5h 待更新") == true)
+        #expect(!model.showsMenuBarQuotaWarning)
+        try await eventually { !model.isRefreshing }
+
+        let restored = AppViewModel(collector: collector, defaults: defaults, startsAutomatically: false,
+                                    ledgerDirectory: directory)
+        #expect(restored.displayMode == .fiveHourQuota)
+        #expect(restored.menuBarText == "5h —")
+        #expect(restored.quotaHelp == "Codex 5h 余量未知")
     }
 }

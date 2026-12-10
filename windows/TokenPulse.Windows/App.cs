@@ -233,8 +233,7 @@ internal sealed class App : Application
     {
         if (currentSettings != settings || stopping.IsCancellationRequested) return;
         var now = DateTimeOffset.UtcNow;
-        quotas = update.PartialRead
-            ? QuotaObservation.LatestByWindow(quotas.Concat(update.Observations), now) : update.Observations;
+        quotas = update.ForDisplay(quotas, now);
         hasUnverifiedQuota = update.HasUnverifiedQuota;
         UpdateQuotaTime(now);
         ScheduleQuotaReset(now);

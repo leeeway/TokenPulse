@@ -119,9 +119,10 @@ public sealed class LogScanner
                 statuses.Add(new(provider, root, state, message));
                 if (provider == Providers.Codex && onCodex is not null)
                 {
-                    var latest = (codexScanPartial || state is SourceState.Ready or SourceState.Warning)
+                    var sourceAvailable = state is SourceState.Ready or SourceState.Warning;
+                    var latest = (codexScanPartial || sourceAvailable)
                         ? QuotaObservation.LatestByWindow(observations, DateTimeOffset.UtcNow) : [];
-                    onCodex(new(latest, codexScanPartial, limits.Count > 0));
+                    onCodex(new(latest, codexScanPartial, limits.Count > 0) { SourceAvailable = sourceAvailable });
                 }
             }
             foreach (var key in cache.Keys.Where(key => !visited.Contains(key)).ToArray()) cache.Remove(key);
