@@ -129,26 +129,29 @@ struct AntigravityOverlayTests {
         let now = Date(timeIntervalSince1970: 1_796_000_000)
         let formatter = ISO8601DateFormatter()
 
-        func snapshot(fiveHours: Double, weekly: Double, resetsAt: Date) throws -> AntigravityQuota {
+        func snapshot(fiveHours: Double, weekly: Double, observedAt: Date,
+                      fiveHourReset: Date, weeklyReset: Date) throws -> AntigravityQuota {
             let payload = Data("""
             {"product":"antigravity","email":"qa@example.invalid","quota":{
-                "gemini-5h":{"remaining_fraction":\(fiveHours),"reset_time":"\(formatter.string(from: resetsAt))"},
-                "gemini-weekly":{"remaining_fraction":\(weekly),"reset_time":"\(formatter.string(from: resetsAt.addingTimeInterval(60)))"}
+                "gemini-5h":{"remaining_fraction":\(fiveHours),"reset_time":"\(formatter.string(from: fiveHourReset))"},
+                "gemini-weekly":{"remaining_fraction":\(weekly),"reset_time":"\(formatter.string(from: weeklyReset))"}
             }}
             """.utf8)
-            return try #require(AntigravityQuota.parseStatusLine(payload, now: now))
+            return try #require(AntigravityQuota.parseStatusLine(payload, now: observedAt))
         }
 
         func save(_ quota: AntigravityQuota) throws {
+            // The replay restores the old observation before each recovery.
+            let payload = try JSONEncoder().encode(quota)
             if watchFileEvents {
-                try quota.save(to: location)
+                try payload.write(to: location, options: .atomic)
                 return
             }
             // Publish a new file with the same size and mtime so the probe
             // cannot infer a replacement from either of those attributes.
             let manager = FileManager.default
             let replacement = folder.appendingPathComponent("replacement.json")
-            try quota.save(to: replacement)
+            try payload.write(to: replacement, options: .atomic)
             try manager.setAttributes([.modificationDate: now], ofItemAtPath: replacement.path)
             if manager.fileExists(atPath: location.path) {
                 let previous = try manager.attributesOfItem(atPath: location.path)
@@ -161,7 +164,12 @@ struct AntigravityOverlayTests {
             }
         }
 
-        let expired = try snapshot(fiveHours: 0.37, weekly: 0.82, resetsAt: now.addingTimeInterval(-120))
+        let oldObservation = now.addingTimeInterval(-600)
+        let expired = try snapshot(fiveHours: 0.37, weekly: 0.82, observedAt: oldObservation,
+                                   fiveHourReset: now.addingTimeInterval(-120), weeklyReset: now.addingTimeInterval(-60))
+        let lastWeeklyReset = now.addingTimeInterval(259_200)
+        let partiallyExpired = try snapshot(fiveHours: 0.37, weekly: 0.82, observedAt: oldObservation,
+                                            fiveHourReset: now.addingTimeInterval(-120), weeklyReset: lastWeeklyReset)
         try save(expired)
         _ = NSApplication.shared
         let hosting = NSHostingView(rootView: AntigravityOverlayView(
@@ -197,18 +205,29 @@ struct AntigravityOverlayTests {
             let offset = Double(round) * 60
             let fiveHours = 81 + round
             let weekly = 61 + round
-            if round > 0 { try save(expired) }
-            let pending = try await waitForDisplay(expired)
-            #expect(pending.available.isEmpty)
+            let previous = round == 0 ? expired : partiallyExpired
+            if round > 0 { try save(previous) }
+            let pending = try await waitForDisplay(previous)
+            #expect(pending.minimumRemaining(for: .fiveHours) == nil)
+            if round == 0 {
+                #expect(pending.available.isEmpty)
+            } else {
+                #expect(pending.minimumRemaining(for: .weekly) == .ample(82))
+                #expect(pending.isHistorical(for: .weekly))
+                #expect(pending.available.map(\.resetsAt) == [lastWeeklyReset])
+            }
 
             let fresh = try snapshot(fiveHours: Double(fiveHours) / 100, weekly: Double(weekly) / 100,
-                                     resetsAt: now.addingTimeInterval(18_000 + offset))
+                                     observedAt: now, fiveHourReset: now.addingTimeInterval(18_000 + offset),
+                                     weeklyReset: now.addingTimeInterval(604_800 + offset))
             try save(fresh)
             let recovered = try await waitForDisplay(fresh)
             #expect(recovered.minimumRemaining(for: .fiveHours) == .ample(Double(fiveHours)))
             #expect(recovered.minimumRemaining(for: .weekly) == .ample(Double(weekly)))
+            #expect(!recovered.isHistorical(for: .fiveHours))
+            #expect(!recovered.isHistorical(for: .weekly))
             #expect(recovered.available.map(\.resetsAt) == fresh.rows.map(\.resetsAt))
-            #expect(recovered.available.map(\.resetsAt) != expired.rows.map(\.resetsAt))
+            #expect(recovered.available.map(\.resetsAt) != previous.rows.map(\.resetsAt))
         }
     }
 
