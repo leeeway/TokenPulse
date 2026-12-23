@@ -64,9 +64,10 @@ private struct Snapshot {
         }
     }
 
-    func matches(_ labels: [String], fiveHourPending: Bool, weeklyPending: Bool) -> Bool {
-        hasRow(labels, "gemini · 5 小时", fiveHourPending ? "待更新" : "剩余 \(fiveHour)%", fiveHourReset) &&
-            hasRow(labels, "gemini · 周", weeklyPending ? "待更新" : "剩余 \(weekly)%", weeklyReset)
+    func matches(_ labels: [String], fiveHourPending: Bool, weeklyPending: Bool, weeklyHistorical: Bool) -> Bool {
+        let weeklyReading = weeklyHistorical ? "上次同步剩余 \(weekly)%" : "剩余 \(weekly)%"
+        return hasRow(labels, "gemini · 5 小时", fiveHourPending ? "待更新" : "剩余 \(fiveHour)%", fiveHourReset) &&
+            hasRow(labels, "gemini · 周", weeklyPending ? "待更新" : weeklyReading, weeklyReset)
     }
 
     private func hasRow(_ labels: [String], _ name: String, _ balance: String, _ reset: Int64) -> Bool {
@@ -152,9 +153,14 @@ private func activate(_ bundle: String, application: String) throws {
     }
 }
 
-private func openDetails(_ pid: pid_t) throws -> Window {
+private func openDetails(_ pid: pid_t, compactReadings: [String] = []) throws -> Window {
     let capsule = try wait("collapsed TokenPulse capsule") {
         floatingWindows().first { $0.owner == pid && (20...40).contains($0.frame.height) }
+    }
+    if !compactReadings.isEmpty {
+        _ = try wait("both quota labels on the collapsed capsule") {
+            readText(from: pid).contains { label in compactReadings.allSatisfy { label.contains($0) } } ? true : nil
+        }
     }
     let point = CGPoint(x: capsule.frame.midX, y: capsule.frame.midY)
     guard floatingWindows().first(where: { $0.frame.contains(point) })?.owner == pid else {
@@ -171,7 +177,7 @@ private func openDetails(_ pid: pid_t) throws -> Window {
 }
 
 private func verifyDetails(_ expected: Snapshot, pid: pid_t, window: Window, description: String,
-                           fiveHourPending: Bool = false, weeklyPending: Bool = false) throws {
+                           fiveHourPending: Bool = false, weeklyPending: Bool = false, weeklyHistorical: Bool = false) throws {
     var lastLabels: [String] = []
     do {
         _ = try wait(description, seconds: 4) {
@@ -179,7 +185,8 @@ private func verifyDetails(_ expected: Snapshot, pid: pid_t, window: Window, des
                   floatingWindows().contains(where: { $0.owner == pid && $0.number == window.number && $0.frame.height > 80 })
             else { return nil as Bool? }
             lastLabels = readText(from: pid)
-            return expected.matches(lastLabels, fiveHourPending: fiveHourPending, weeklyPending: weeklyPending) ? true : nil
+            return expected.matches(lastLabels, fiveHourPending: fiveHourPending, weeklyPending: weeklyPending,
+                                    weeklyHistorical: weeklyHistorical) ? true : nil
         }
     } catch {
         throw TestFailure(description: "\(error). Visible labels: \(lastLabels.joined(separator: " / "))")
@@ -207,12 +214,12 @@ private func run(_ file: URL, pid: pid_t, hostApplication: String, focusApplicat
         try requireHidden()
     }
 
-    func reopen() throws -> Window {
+    func reopen(compactReadings: [String] = []) throws -> Window {
         try activate(antigravityID, application: hostApplication)
         guard kill(pid, 0) == 0, NSWorkspace.shared.frontmostApplication?.processIdentifier == hostPID else {
             throw TestFailure(description: "A different process was reopened")
         }
-        return try openDetails(pid)
+        return try openDetails(pid, compactReadings: compactReadings)
     }
 
     let initial = try openDetails(pid)
@@ -250,9 +257,10 @@ private func run(_ file: URL, pid: pid_t, hostApplication: String, focusApplicat
           try Data(contentsOf: file) == snapshot else {
         throw TestFailure(description: "The snapshot changed while waiting for the 5-hour reset")
     }
-    try verifyDetails(fresh, pid: pid, window: reopen(), description: "only the 5-hour quota pending",
-                      fiveHourPending: true)
-    print("Only the 5-hour quota expired while hidden. The weekly balance and both reset times stayed correct.")
+    let expiredWindow = try reopen(compactReadings: ["5h 待更新", "周 上次同步 \(fresh.weekly)%"])
+    try verifyDetails(fresh, pid: pid, window: expiredWindow, description: "only the 5-hour quota pending",
+                      fiveHourPending: true, weeklyHistorical: true)
+    print("Only the 5-hour quota expired while hidden. The collapsed and expanded capsule labeled the previous weekly balance.")
 }
 
 @MainActor

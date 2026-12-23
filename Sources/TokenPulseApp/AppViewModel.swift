@@ -103,6 +103,23 @@ public final class AppViewModel: ObservableObject {
 
     @Published private(set) var codexQuotas: [QuotaObservation] = []
     struct AntigravityDisplay: Equatable {
+        struct Reading {
+            static let pending = Self(indicator: .awaitingUpdate, isHistorical: false)
+
+            let indicator: QuotaIndicator
+            let isHistorical: Bool
+
+            var compactText: String {
+                guard let percent = indicator.percentText else { return indicator.status }
+                return isHistorical ? "上次同步 \(percent)" : percent
+            }
+
+            var detailText: String {
+                guard let percent = indicator.percentText else { return indicator.status }
+                return isHistorical ? "上次同步剩余 \(percent)" : "剩余 \(percent)"
+            }
+        }
+
         let snapshot: AntigravityQuota
         let available: [AntigravityQuota.Row]
         let isStale: Bool
@@ -119,7 +136,23 @@ public final class AppViewModel: ObservableObject {
         }
 
         func isHistorical(for window: AntigravityQuota.Window) -> Bool {
-            isStale || snapshot.rows.contains { $0.window == window && !available.contains($0) }
+            usesPreviousSync(for: window) || snapshot.rows.contains { $0.window == window && !available.contains($0) }
+        }
+
+        private func usesPreviousSync(for window: AntigravityQuota.Window?) -> Bool {
+            isStale || (window == .weekly && snapshot.rows.contains { $0.window == .fiveHours }
+                        && !available.contains { $0.window == .fiveHours })
+        }
+
+        func reading(for window: AntigravityQuota.Window) -> Reading {
+            guard let indicator = minimumRemaining(for: window) else { return .pending }
+            return Reading(indicator: indicator, isHistorical: isHistorical(for: window))
+        }
+
+        func reading(for row: AntigravityQuota.Row) -> Reading {
+            guard available.contains(row) else { return .pending }
+            return Reading(indicator: QuotaIndicator(usedPercent: 100 - row.remainingPercent, expired: false),
+                           isHistorical: usesPreviousSync(for: row.window))
         }
 
         func nextTransition(after now: Date) -> Date? {
@@ -372,6 +405,10 @@ public final class AppViewModel: ObservableObject {
             return
         }
         guard antigravityQuotaMonitor == nil else { return }
+        if let cached = antigravityDisplay {
+            let current = AntigravityDisplay(snapshot: cached.snapshot, now: clock())
+            if current != cached { antigravityDisplay = current }
+        }
         antigravityQuotaMonitor = AntigravityQuotaMonitor(clock: clock) { [weak self] next in
             guard let self, next != antigravityDisplay else { return }
             antigravityDisplay = next

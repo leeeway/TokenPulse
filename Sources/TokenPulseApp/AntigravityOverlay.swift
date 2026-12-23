@@ -249,7 +249,8 @@ struct AntigravityOverlayView: View {
             compactPillButton
         }
         .frame(width: state.expanded ? Self.expandedWidth : nil)
-        .fixedSize(horizontal: !state.expanded, vertical: true)
+        .frame(maxWidth: Self.expandedWidth)
+        .fixedSize(horizontal: false, vertical: true)
         .background(pillBackground)
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
         .overlay(pillBorder)
@@ -285,30 +286,36 @@ struct AntigravityOverlayView: View {
 
     private var accessibilitySummary: String {
         let windows = [AntigravityQuota.Window.fiveHours, .weekly].map {
-            let window = $0
-            guard let display = state.display, let value = display.minimumRemaining(for: window)?.percentText else {
-                return window.shortLabel + " 待同步"
-            }
-            return window.shortLabel + " " + (display.isHistorical(for: window) ? "上次同步 " : "") + value
+            let reading = state.display?.reading(for: $0) ?? .pending
+            return "\($0.shortLabel) \(reading.compactText)"
         }.joined(separator: "，")
         return windows + "，Antigravity 近 5 分钟均速 " + Self.formatSpeed(state.tokensPerSecond)
     }
 
     private var compactPillButton: some View {
         Button(action: toggleDetails) {
+            let fiveHours = state.display?.reading(for: .fiveHours) ?? .pending
+            let weekly = state.display?.reading(for: .weekly) ?? .pending
+            let bothHistorical = fiveHours.isHistorical && weekly.isHistorical
             HStack(spacing: 7) {
                 statusDot
-                balance(.fiveHours)
-                balance(.weekly)
+                if bothHistorical {
+                    Text("上次同步").foregroundStyle(.secondary).fixedSize()
+                }
+                balance(.fiveHours, reading: fiveHours, sharedLabel: bothHistorical)
+                balance(.weekly, reading: weekly, sharedLabel: bothHistorical)
                 Rectangle()
                     .fill(Color.primary.opacity(0.14))
                     .frame(width: 1, height: 12)
-                speedRing
-                Text("5m " + Self.formatSpeed(state.tokensPerSecond))
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Self.speedBlue)
-                    .monospacedDigit()
-                    .lineLimit(1)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 5) {
+                        speedRing
+                        speedText()
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
+                    speedText().fixedSize(horizontal: true, vertical: false)
+                    speedText(showsWindow: false).minimumScaleFactor(0.65)
+                }
             }
             .font(.system(size: 11, weight: .medium))
             .padding(.horizontal, 10)
@@ -320,6 +327,14 @@ struct AntigravityOverlayView: View {
         .accessibilityLabel(state.expanded ? "收起 TokenPulse 配额明细" : "打开 TokenPulse 配额明细")
         .accessibilityValue(accessibilitySummary)
         .help("速率为 Antigravity 近 5 分钟均值。点击查看各周期余额与重置时间。")
+    }
+
+    private func speedText(showsWindow: Bool = true) -> some View {
+        Text((showsWindow ? "5m " : "") + Self.formatSpeed(state.tokensPerSecond))
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(Self.speedBlue)
+            .monospacedDigit()
+            .lineLimit(1)
     }
 
     private var pillBackground: some View {
@@ -382,8 +397,7 @@ struct AntigravityOverlayView: View {
         .accessibilityHidden(true)
     }
 
-    private func balanceColor(for indicator: QuotaIndicator?) -> Color {
-        guard let indicator else { return .secondary }
+    private func balanceColor(for indicator: QuotaIndicator) -> Color {
         switch indicator {
         case .ample: return Color(red: 0.16, green: 0.58, blue: 0.28)
         case .watch: return .primary
@@ -392,23 +406,18 @@ struct AntigravityOverlayView: View {
         }
     }
 
-    private func balance(_ window: AntigravityQuota.Window) -> some View {
-        let remaining = state.display?.minimumRemaining(for: window)
-        let historical = remaining != nil && state.display?.isHistorical(for: window) == true
+    private func balance(_ window: AntigravityQuota.Window, reading: AppViewModel.AntigravityDisplay.Reading,
+                         sharedLabel: Bool) -> some View {
+        let text = sharedLabel ? reading.indicator.percentText ?? reading.indicator.status : reading.compactText
         return HStack(spacing: 3) {
             Text(window.shortLabel)
                 .foregroundStyle(.secondary)
-            Text(remaining?.percentText ?? "—")
+            Text(text)
                 .fontWeight(.semibold)
-                .foregroundStyle(historical ? Color.secondary : balanceColor(for: remaining))
+                .foregroundStyle(reading.isHistorical ? Color.secondary : balanceColor(for: reading.indicator))
                 .monospacedDigit()
-            if historical {
-                Image(systemName: "clock")
-                    .font(.system(size: 8))
-                    .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-            }
         }
         .lineLimit(1)
+        .fixedSize(horizontal: true, vertical: false)
     }
 }

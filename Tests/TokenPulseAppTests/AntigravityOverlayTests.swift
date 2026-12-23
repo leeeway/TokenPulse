@@ -170,6 +170,8 @@ struct AntigravityOverlayTests {
         let lastWeeklyReset = now.addingTimeInterval(259_200)
         let partiallyExpired = try snapshot(fiveHours: 0.37, weekly: 0.82, observedAt: oldObservation,
                                             fiveHourReset: now.addingTimeInterval(-120), weeklyReset: lastWeeklyReset)
+        let justExpired = try snapshot(fiveHours: 0.37, weekly: 0.82, observedAt: now.addingTimeInterval(-60),
+                                       fiveHourReset: now.addingTimeInterval(-30), weeklyReset: lastWeeklyReset)
         try save(expired)
         _ = NSApplication.shared
         let hosting = NSHostingView(rootView: AntigravityOverlayView(
@@ -201,20 +203,26 @@ struct AntigravityOverlayTests {
         }
 
         // Keep the view and monitor alive across each expired-to-current transition.
-        for round in 0..<3 {
+        for (round, previous) in [expired, partiallyExpired, justExpired].enumerated() {
             let offset = Double(round) * 60
             let fiveHours = 81 + round
             let weekly = 61 + round
-            let previous = round == 0 ? expired : partiallyExpired
             if round > 0 { try save(previous) }
             let pending = try await waitForDisplay(previous)
             #expect(pending.minimumRemaining(for: .fiveHours) == nil)
+            #expect(pending.reading(for: .fiveHours).compactText == "待更新")
+            let fiveHourRow = try #require(previous.rows.first { $0.window == .fiveHours })
+            #expect(pending.reading(for: fiveHourRow).detailText == "待更新")
             if round == 0 {
                 #expect(pending.available.isEmpty)
+                #expect(pending.reading(for: .weekly).compactText == "待更新")
             } else {
                 #expect(pending.minimumRemaining(for: .weekly) == .ample(82))
                 #expect(pending.isHistorical(for: .weekly))
                 #expect(pending.available.map(\.resetsAt) == [lastWeeklyReset])
+                #expect(pending.reading(for: .weekly).compactText == "上次同步 82%")
+                let weeklyRow = try #require(previous.rows.first { $0.window == .weekly })
+                #expect(pending.reading(for: weeklyRow).detailText == "上次同步剩余 82%")
             }
 
             let fresh = try snapshot(fiveHours: Double(fiveHours) / 100, weekly: Double(weekly) / 100,
@@ -226,6 +234,9 @@ struct AntigravityOverlayTests {
             #expect(recovered.minimumRemaining(for: .weekly) == .ample(Double(weekly)))
             #expect(!recovered.isHistorical(for: .fiveHours))
             #expect(!recovered.isHistorical(for: .weekly))
+            #expect(recovered.reading(for: .fiveHours).compactText == "\(fiveHours)%")
+            let weeklyRow = try #require(fresh.rows.first { $0.window == .weekly })
+            #expect(recovered.reading(for: weeklyRow).detailText == "剩余 \(weekly)%")
             #expect(recovered.available.map(\.resetsAt) == fresh.rows.map(\.resetsAt))
             #expect(recovered.available.map(\.resetsAt) != previous.rows.map(\.resetsAt))
         }

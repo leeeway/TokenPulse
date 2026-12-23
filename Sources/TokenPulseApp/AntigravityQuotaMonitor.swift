@@ -38,6 +38,7 @@ final class AntigravityQuotaMonitor {
     private var probeTask: Task<Void, Never>?
     private var readTask: Task<Void, Never>?
     private var deadlineTask: Task<Void, Never>?
+    private var nextTransition: Date?
     private var stopped = false
     private var readPending = false
     private var lastReadStamp: FileStamp?
@@ -79,6 +80,9 @@ final class AntigravityQuotaMonitor {
 
     private func readSnapshot(force: Bool) {
         guard !stopped else { return }
+        // Wall time can cross a reset before the relative sleep completes.
+        // Reuse the visible UI's existing probe even when the file is unchanged.
+        if let nextTransition, clock() >= nextTransition { publish() }
         if readTask != nil {
             readPending = readPending || force
             return
@@ -119,7 +123,8 @@ final class AntigravityQuotaMonitor {
             publishedDisplay = display
             changed(display)
         }
-        guard let next = display?.nextTransition(after: now) else { return }
+        nextTransition = display?.nextTransition(after: now)
+        guard let next = nextTransition else { return }
         deadlineTask = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(next.timeIntervalSince(now))) }
             catch { return }

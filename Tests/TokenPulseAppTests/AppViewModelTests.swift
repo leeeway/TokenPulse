@@ -383,6 +383,38 @@ struct AppViewModelTests {
     }
 
     @Test @MainActor
+    func antigravityIdleProbeCatchesUpWithoutAnotherFileWrite() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let location = directory.appendingPathComponent("quota.json")
+        let now = try #require(ISO8601DateFormatter().date(from: "2026-12-01T00:00:00Z"))
+        let clock = QuotaTestClock(now)
+        let payload = Data("""
+        {"product":"antigravity","quota":{
+          "gemini-5h":{"remaining_fraction":0.37,"reset_time":"2026-12-01T05:00:00Z"},
+          "gemini-weekly":{"remaining_fraction":0.82,"reset_time":"2026-12-08T00:00:00Z"}
+        }}
+        """.utf8)
+        let snapshot = try #require(AntigravityQuota.parseStatusLine(payload, now: now))
+        try snapshot.save(to: location)
+        var displays: [AppViewModel.AntigravityDisplay] = []
+        let monitor = AntigravityQuotaMonitor(location: location, clock: { clock.now },
+                                             watchFileEvents: false, probeInterval: .milliseconds(40)) {
+            if let display = $0 { displays.append(display) }
+        }
+        defer { monitor.stop() }
+        try await eventually { displays.last?.reading(for: .fiveHours).compactText == "37%" }
+        // Advance wall time without waking the scheduled sleep or touching the snapshot.
+        clock.set(now.addingTimeInterval(18_000))
+        try await eventually { displays.last?.reading(for: .fiveHours).compactText == "待更新" }
+        #expect(displays.last?.reading(for: .weekly).compactText == "上次同步 82%")
+        clock.set(now.addingTimeInterval(604_800))
+        try await eventually { displays.last?.reading(for: .weekly).compactText == "待更新" }
+        #expect(displays.count == 3)
+        #expect(AntigravityQuota.load(from: location) == snapshot)
+    }
+
+    @Test @MainActor
     func quotaDeadlineHidesStaleBalanceBeforeScanAndNotificationsDeduplicateAcrossRestart() async throws {
         let suite = "TokenPulse.Tests." + UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
